@@ -23,7 +23,8 @@ LL.ROLL_SECONDS = 20
 LL.ROLL_GRACE = 1        -- chat lag after the countdown hits zero
 LL.ROLL_MIN = 1
 LL.ROLL_MAX = 100
-LL.TRADE_WINDOW = 7200   -- bound raid loot can be traded for two hours
+LL.TRADE_WINDOW = 14400  -- bound raid loot can be traded for four hours (estimate when
+                         -- the item tooltip cannot be read)
 LL.TRADE_WARN = 900      -- warn 15 minutes before that ends
 LL.MAX_EVENINGS = 20
 LL.BOSS_DEDUP_SEC = 600
@@ -334,13 +335,21 @@ function LL.MatchTrade(ev, partner, itemIds, now, same)
   return results
 end
 
--- Undelivered entries whose two-hour trade window ends within TRADE_WARN.
+-- Seconds left to trade e: from the item tooltip when known, else estimated
+-- from the drop time.
+function LL.TradeTimeLeft(e, now, fromTooltip)
+  if type(fromTooltip) == "number" then return fromTooltip end
+  return (e and e.droppedAt or 0) + LL.TRADE_WINDOW - now
+end
+
+-- Undelivered entries whose trade window ends within TRADE_WARN.
+-- leftFn(e) may return the seconds left read from the item tooltip.
 -- Each entry is returned once (e.tradeWarned is set).
-function LL.TradeWarnings(ev, now)
+function LL.TradeWarnings(ev, now, leftFn)
   local out = {}
   for _, e in ipairs(ev and ev.entries or {}) do
     if e.state ~= "delivered" and not e.tradeWarned then
-      local left = (e.droppedAt or 0) + LL.TRADE_WINDOW - now
+      local left = LL.TradeTimeLeft(e, now, leftFn and leftFn(e))
       if left <= LL.TRADE_WARN and left > 0 then
         e.tradeWarned = true
         out[#out + 1] = { entry = e, left = left }
@@ -348,6 +357,30 @@ function LL.TradeWarnings(ev, now)
     end
   end
   return out
+end
+
+-- Tooltip line of a tradeable bound item, e.g. "... for the next 1 hour 55 min."
+-- fmt: the client's BIND_TRADE_TIME_REMAINING. Returns seconds or nil.
+local UNIT_SECONDS = { h = 3600, st = 3600, m = 60, s = 1 }
+
+function LL.ParseTradeTimeLeft(line, fmt)
+  if type(line) ~= "string" or type(fmt) ~= "string" then return nil end
+  local s, e = fmt:find("%s", 1, true)
+  if not s then return nil end
+  local function Esc(x) return (x:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")) end
+  local pattern = "^" .. Esc(fmt:sub(1, s - 1)) .. "(.-)" .. Esc(fmt:sub(e + 1)) .. "$"
+  local text = line:match(pattern)
+  if not text then return nil end
+  local total, found = 0, false
+  for n, unit in text:gmatch("(%d+)%s*([^%d%s]*)") do
+    unit = unit:lower()
+    local mult = UNIT_SECONDS[unit:sub(1, 2)] or UNIT_SECONDS[unit:sub(1, 1)]
+    if unit:sub(1, 1) == "s" and unit:sub(1, 2) ~= "st" then mult = 1 end
+    if not mult then return nil end
+    total = total + tonumber(n) * mult
+    found = true
+  end
+  return found and total or nil
 end
 
 -- Authority ----------------------------------------------------------------

@@ -246,6 +246,28 @@ do
   grubb.GR.Comm:OnAddonMessage("GildenRadar", P.EncodeLMR(e3.id, 222), "RAID", "Outsider-Realm")
   check("equipped item from outside the raid dropped", LL.EquippedFor(e3, "Outsider") == nil)
   sim:Run(25)
+
+  -- Trade time read from the bag item tooltip: warn 15 minutes before the end.
+  grubb.LM:Award(e3, "Tok", "manual")
+  grubb.env.BIND_TRADE_TIME_REMAINING = "You may trade this item with players that were also eligible to loot this item for the next %s."
+  grubb.env.C_Container = {
+    GetContainerNumSlots = function(bag) return bag == 0 and 1 or 0 end,
+    GetContainerItemID = function(bag, slot) if bag == 0 and slot == 1 then return 16801 end end,
+    GetContainerItemInfo = function() return { isLocked = false } end,
+  }
+  grubb.env.C_TooltipInfo = {
+    GetBagItem = function() return { lines = {
+      { leftText = "Handschuhe" },
+      { leftText = "You may trade this item with players that were also eligible to loot this item for the next 10 min." },
+    } } end,
+  }
+  local printed = #grubb.prints
+  sim:Run(61)
+  local warned = false
+  for i = printed + 1, #grubb.prints do
+    if grubb.prints[i]:find("10 more minutes", 1, true) then warned = true end
+  end
+  check("trade warning from the tooltip time", warned)
 end
 
 -- Own sequence number survives /reload and keeps rising.

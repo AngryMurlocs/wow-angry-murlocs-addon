@@ -442,6 +442,60 @@ local function OnSystemMessage(msg)
   if ok then RequestRefresh() end
 end
 
+-- Bags --------------------------------------------------------------------------
+
+-- First unlocked copy of itemId in the bags; `skip` = { ["bag:slot"] = true }.
+local function FindInBags(itemId, skip)
+  if not C_Container then return nil end
+  for bag = 0, 5 do
+    local n = C_Container.GetContainerNumSlots(bag) or 0
+    for slot = 1, n do
+      if C_Container.GetContainerItemID(bag, slot) == itemId and not (skip and skip[bag .. ":" .. slot]) then
+        local info = C_Container.GetContainerItemInfo(bag, slot)
+        if not (info and info.isLocked) then return bag, slot end
+      end
+    end
+  end
+  return nil
+end
+
+-- Seconds left to trade itemId, read from the bag item tooltip
+-- (BIND_TRADE_TIME_REMAINING). Lowest value over all copies; nil if unknown.
+local function TooltipTradeLeft(itemId)
+  if not C_Container or not C_TooltipInfo or type(C_TooltipInfo.GetBagItem) ~= "function" then return nil end
+  local fmt = BIND_TRADE_TIME_REMAINING
+  if type(fmt) ~= "string" then return nil end
+  local best
+  for bag = 0, 5 do
+    for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
+      if C_Container.GetContainerItemID(bag, slot) == itemId then
+        local ok, data = pcall(C_TooltipInfo.GetBagItem, bag, slot)
+        for _, line in ipairs(ok and type(data) == "table" and data.lines or {}) do
+          local left = LL.ParseTradeTimeLeft(U.Plain(line.leftText), fmt)
+          if left and (not best or left < best) then best = left end
+        end
+      end
+    end
+  end
+  return best
+end
+
+-- Tooltip reads are cached per entry for a minute.
+local TOOLTIP_TTL = 60
+local tradeLeftCache = {}  -- entry id -> { left, at }
+
+local function TradeLeftFromTooltip(e)
+  if not e or not e.itemId then return nil end
+  local now = Now()
+  local c = tradeLeftCache[e.id]
+  if not c or now - c.at >= TOOLTIP_TTL then
+    c = { left = TooltipTradeLeft(e.itemId), at = now }
+    tradeLeftCache[e.id] = c
+  end
+  if not c.left then return nil end
+  return c.left - (now - c.at)
+end
+
 function LM:Tick()
   local now = Now()
   local ev = ActiveEvening()
@@ -465,7 +519,7 @@ function LM:Tick()
     if ClearInspectPlayer then ClearInspectPlayer() end
   end
   if ev and self:IsMaster() then
-    for _, w in ipairs(LL.TradeWarnings(ev, now)) do
+    for _, w in ipairs(LL.TradeWarnings(ev, now, TradeLeftFromTooltip)) do
       U.Print(string.format(U.L("LOOT_TRADE_WINDOW_WARN"), ItemLabel(w.entry), math.ceil(w.left / 60)))
     end
   end
@@ -572,18 +626,6 @@ function LM:GiveNow(e)
   InitiateTrade(r.unit)
 end
 
-local function FindInBags(itemId)
-  for bag = 0, 5 do
-    local n = C_Container.GetContainerNumSlots(bag) or 0
-    for slot = 1, n do
-      if C_Container.GetContainerItemID(bag, slot) == itemId then
-        local info = C_Container.GetContainerItemInfo(bag, slot)
-        if not (info and info.isLocked) then return bag, slot end
-      end
-    end
-  end
-  return nil
-end
 
 local function TradeItemIds()
   local ids = {}
@@ -1253,7 +1295,7 @@ Refresh = function()
   if e.state == "confirm" and e.candidate then
     hint = string.format(U.L("LOOT_HINT_CONFIRM"), e.candidate.player, e.candidate.roll)
   elseif e.state == "awarded" and e.droppedAt then
-    local left = e.droppedAt + LL.TRADE_WINDOW - Now()
+    local left = LL.TradeTimeLeft(e, Now(), TradeLeftFromTooltip(e))
     if left > 0 then hint = string.format(U.L("LOOT_HINT_TRADE_LEFT"), math.ceil(left / 60)) end
   end
   detail.hint:SetText(hint)

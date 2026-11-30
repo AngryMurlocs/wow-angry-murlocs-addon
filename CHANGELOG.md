@@ -5,7 +5,7 @@
 - New loot master window (`/am loot`): start need rolls, see every roll live, confirm the winner or pick someone else, or assign, disenchant or send items to the guild bank
 - Raiders get a roll popup with the item and what they wear in that slot
 - Awards are announced in raid chat; the window helps hand items over by master loot or trade and also notices trades made by hand
-- Warning before the two-hour trade time of an item runs out
+- Warning before the trade time of an item runs out (read from the item, up to four hours)
 - "Create string" copies the evening's loot for murlocs.eu
 - Only the raid lead and the loot master can open the loot window; everyone in the raid still gets the roll popup
 

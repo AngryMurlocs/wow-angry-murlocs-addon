@@ -137,10 +137,32 @@ local wv = LL.NewEvening("M", 0, "")
 local w1 = LL.AddItem(wv, { itemId = 1 }, 1000)
 local w2 = LL.AddItem(wv, { itemId = 2 }, 1000)
 LL.Award(w2, "P", "bank", 1001, { keep = true })
-check("no warning early", #LL.TradeWarnings(wv, 1000 + 7200 - 901) == 0)
-local warn = LL.TradeWarnings(wv, 1000 + 7200 - 900)
+check("bound loot trade window is four hours", LL.TRADE_WINDOW == 4 * 3600)
+check("no warning early", #LL.TradeWarnings(wv, 1000 + 14400 - 901) == 0)
+local warn = LL.TradeWarnings(wv, 1000 + 14400 - 900)
 check("warning at 15 min", #warn == 1 and warn[1].entry == w1)
-check("warning once", #LL.TradeWarnings(wv, 1000 + 7200 - 100) == 0)
+check("warning once", #LL.TradeWarnings(wv, 1000 + 14400 - 100) == 0)
+-- Time read from the item tooltip wins over the estimate from the drop time.
+local tv = LL.NewEvening("M", 0, "")
+local t1 = LL.AddItem(tv, { itemId = 1 }, 1000)
+local fromTooltip = function(e) if e == t1 then return 600 end end
+check("tooltip time used", LL.TradeTimeLeft(t1, 1001, 600) == 600 and LL.TradeTimeLeft(t1, 1001) == 14399)
+local tw = LL.TradeWarnings(tv, 1001, fromTooltip)
+check("warning from tooltip time", #tw == 1 and tw[1].left == 600)
+
+-- Tooltip line "... for the next %s." (BIND_TRADE_TIME_REMAINING)
+local EN_TRADE = "You may trade this item with players that were also eligible to loot this item for the next %s."
+local DE_TRADE = "Ihr könnt diesen Gegenstand für die nächsten %s mit Spielern handeln, die ebenfalls berechtigt waren, diese Beute zu erhalten."
+local TP = LL.ParseTradeTimeLeft
+check("EN hours and minutes", TP(EN_TRADE:format("3 hours 59 min"), EN_TRADE) == 3 * 3600 + 59 * 60)
+check("EN one hour", TP(EN_TRADE:format("1 hour"), EN_TRADE) == 3600)
+check("EN minutes only", TP(EN_TRADE:format("12 min"), EN_TRADE) == 720)
+check("EN seconds", TP(EN_TRADE:format("45 sec"), EN_TRADE) == 45)
+check("DE Std. and Min.", TP(DE_TRADE:format("1 Std. 5 Min."), DE_TRADE) == 3900)
+check("DE Sek.", TP(DE_TRADE:format("30 Sek."), DE_TRADE) == 30)
+check("other tooltip line", TP("Soulbound", EN_TRADE) == nil and TP(nil, EN_TRADE) == nil)
+check("no format", TP(EN_TRADE:format("1 hour"), nil) == nil)
+check("unknown unit", TP(EN_TRADE:format("2 fortnights"), EN_TRADE) == nil)
 
 -- Bosses
 local bv = LL.NewEvening("M", 0, "")
