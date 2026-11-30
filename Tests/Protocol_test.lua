@@ -186,23 +186,41 @@ end
 -- Loot master messages
 do
   local eid = "Grubb Steinfaust-1796062260-1"
-  local a = P.DecodeLMA(Rest(P.EncodeLMA("Grubb Steinfaust", 5)))
-  check("LMA round trip", a and a.master == "Grubb Steinfaust" and a.t == 5)
-  check("LMA empty master = leader", P.DecodeLMA(Rest(P.EncodeLMA("", 5))).master == "")
-  local s = P.DecodeLMS(Rest(P.EncodeLMS(eid, 18870, 1796062300, 20)))
-  check("LMS round trip", s and s.entryId == eid and s.itemId == 18870 and s.endsAt == 1796062300
-    and s.seconds == 20 and s.eligible == nil)
-  s = P.DecodeLMS(Rest(P.EncodeLMS(eid, 18870, 1796062300, 20, { "Mira Sturmklinge", "Jörn,X" })))
+  local a = P.DecodeLMA(Rest(P.EncodeLMA("Grubb", 7, "Mira Sturmklinge", 5)))
+  check("LMA round trip", a and a.from == "Grubb" and a.seq == 7 and a.master == "Mira Sturmklinge" and a.t == 5)
+  check("LMA empty master = leader", P.DecodeLMA(Rest(P.EncodeLMA("Grubb", 8, "", 5))).master == "")
+  check("LMA needs sender name", P.DecodeLMA("|7|Mira|5") == nil)
+  check("LMA needs sequence", P.DecodeLMA("Grubb|0|Mira|5") == nil and P.DecodeLMA("Grubb|x|Mira|5") == nil)
+  local s = P.DecodeLMS(Rest(P.EncodeLMS("Grubb", 9, eid, 18870, 1796062300, 20)))
+  check("LMS round trip", s and s.from == "Grubb" and s.seq == 9 and s.entryId == eid and s.itemId == 18870
+    and s.endsAt == 1796062300 and s.seconds == 20 and s.eligible == nil)
+  s = P.DecodeLMS(Rest(P.EncodeLMS("Grubb", 10, eid, 18870, 1796062300, 20, { "Mira Sturmklinge", "Jörn,X" })))
   check("LMS eligible list", s and #s.eligible == 2 and s.eligible[1] == "Mira Sturmklinge" and s.eligible[2] == "JörnX")
-  check("LMS bad item", P.DecodeLMS(eid .. "|0|1|20|") == nil)
+  check("LMS bad item", P.DecodeLMS("Grubb|1|" .. eid .. "|0|1|20|") == nil)
+  s = P.DecodeLMS(Rest(P.EncodeLMS("Grubb", 12, eid, 18870, 0, 0)))
+  check("LMS open roll (no countdown)", s and s.endsAt == 0 and s.seconds == 0)
+  local en = P.DecodeLME(Rest(P.EncodeLME("Grubb", 13, eid)))
+  check("LME round trip", en and en.from == "Grubb" and en.seq == 13 and en.entryId == eid)
+  check("LME bad entry", P.DecodeLME("Grubb|1|") == nil and P.DecodeLME("Grubb|1|a|b") == nil)
+  check("LME is a loot authority tag", P.LOOT_TAGS.LME and P.LOOT_AUTHORITY_TAGS.LME)
   local r = P.DecodeLMR(Rest(P.EncodeLMR(eid, 16866)))
   check("LMR round trip", r and r.entryId == eid and r.itemId == 16866)
   check("LMR none", P.DecodeLMR(Rest(P.EncodeLMR(eid, 0))).itemId == 0)
-  local w = P.DecodeLMW(Rest(P.EncodeLMW(eid, "Mira Sturmklinge", "roll", 95)))
-  check("LMW round trip", w and w.winner == "Mira Sturmklinge" and w.kind == "roll" and w.roll == 95)
-  check("LMW bad kind", P.DecodeLMW(eid .. "|Mira|greed|5") == nil)
-  check("LMW roll range", P.DecodeLMW(eid .. "|Mira|roll|101") == nil)
+  local w = P.DecodeLMW(Rest(P.EncodeLMW("Grubb", 11, eid, "Mira Sturmklinge", "roll", 95)))
+  check("LMW round trip", w and w.from == "Grubb" and w.seq == 11 and w.winner == "Mira Sturmklinge"
+    and w.kind == "roll" and w.roll == 95)
+  check("LMW bad kind", P.DecodeLMW("Grubb|1|" .. eid .. "|Mira|greed|5") == nil)
+  check("LMW roll range", P.DecodeLMW("Grubb|1|" .. eid .. "|Mira|roll|101") == nil)
   check("entry id too long", P.DecodeLMR(string.rep("x", 81) .. "|1") == nil)
+  check("name too long", P.DecodeLMW("Grubb|1|" .. eid .. "|" .. string.rep("M", 49) .. "|manual|0") == nil)
+  check("control char in name", P.DecodeLMW("Gr\1ubb|1|" .. eid .. "|Mira|manual|0") == nil
+    and P.DecodeLMW("Grubb|1|" .. eid .. "|Mi\nra|manual|0") == nil)
+  check("pipe escape shifts fields", P.DecodeLMW("Grubb|1|" .. eid .. "|Mi||ra|manual|0") == nil
+    and P.DecodeLMW("Grubb|1|" .. eid .. "|Mira|cff00|manual|0") == nil)
+  check("encode strips pipes and control chars",
+    P.DecodeLMW(Rest(P.EncodeLMW("Gr|ubb", 1, eid, "Mi\nra", "manual", 0))).from == "Grubb")
+  check("oversized loot message rejected", P.CheckLootSize(string.rep("x", P.MAX_LOOT_MSG + 1)) == false
+    and P.CheckLootSize("LMR|x|1") == true)
 end
 
 print(string.format("\n%d failures", fails))

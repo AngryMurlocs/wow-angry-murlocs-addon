@@ -597,11 +597,17 @@ local function DispatchV2(tag, rest, sender)
 end
 
 local function DispatchLoot(tag, rest, sender)
+  if not P.CheckLootSize(rest) then
+    Reject("too_long", tag .. " " .. tostring(sender))
+    return
+  end
   local data, why
   if tag == "LMA" then
     data, why = P.DecodeLMA(rest)
   elseif tag == "LMS" then
     data, why = P.DecodeLMS(rest)
+  elseif tag == "LME" then
+    data, why = P.DecodeLME(rest)
   elseif tag == "LMR" then
     data, why = P.DecodeLMR(rest)
   elseif tag == "LMW" then
@@ -899,6 +905,8 @@ end
 
 local function OnRaidAddonMessage(message, sender)
   if not IsInRaid or not IsInRaid() then return end
+  -- Secret values (Forever, in combat) cannot be checked: drop.
+  message, sender = U.Plain(message), U.Plain(sender)
   if type(message) ~= "string" or message == "" or #message > MAX_RECV then return end
   sender = U.NormalizeName(sender)
   if not sender or U.IsSelfName(sender) then return end

@@ -32,13 +32,12 @@ local selectedId          -- selected entry id in the window
 local viewIndex           -- evening shown in the window (nil = newest)
 local observed            -- non-master view: session-only evening from LMS/LMW
 local popupEntry          -- { entryId, itemId, endsAt, slot } on the raider side
-local pendingTrade        -- entry we opened a trade for ("Give now")
 local tradePartner, tradeSnapshot, tradeClosedAt
 local pendingMaster = {}  -- loot slot -> entry waiting for LOOT_SLOT_CLEARED
 local windowLoot = {}     -- itemId -> count added from the loot window (skip own-loot echo)
 local seenLootSources = {}
 local inspectWant         -- { unit, name, entry, slot, at }
-local announcedFive = {}
+local ticksDone = {}      -- entry id -> { [10] = true, [5] = true } countdown marks said
 local secretWarned = false
 local lastLmaSent = 0
 
@@ -103,6 +102,8 @@ local function Settings()
   GR.db.loot = GR.db.loot or {}
   local s = GR.db.loot
   s.minQuality = tonumber(s.minQuality) or 3
+  s.useCountdown = s.useCountdown == true
+  s.countdown = LL.ClampCountdown(s.countdown)
   return s
 end
 
@@ -129,13 +130,15 @@ local function Roster()
   local list = {}
   if not IsInRaid or not IsInRaid() then return list end
   for i = 1, GetNumGroupMembers() do
-    local name, rank = GetRaidRosterInfo(i)
+    local name, rank, _, _, _, _, _, _, _, _, isML = GetRaidRosterInfo(i)
     name = U.Plain(name)
     if name then
       list[#list + 1] = {
         name = U.DisplayCharName(name),
+        full = name,
         unit = "raid" .. i,
         rank = tonumber(U.Plain(rank)) or 0,
+        isML = U.Plain(isML) == true,
         id = U.CharIdentity(name),
       }
     end
@@ -165,98 +168,59 @@ local function IsLeader()
   return UnitIsGroupLeader and UnitIsGroupLeader("player") and true or false
 end
 
--- Officer-note gate ([AM:RL] in the guild officer note, see docs/loot-master.md).
--- Cached from the guild roster, refreshed on GUILD_ROSTER_UPDATE.
-local guildTags = {}      -- CharIdentity -> true for members carrying the tag
-local anyGuildTag = false
-local senderWarned = {}   -- CharIdentity -> time of the last local warning
-local SENDER_WARN_SEC = 600
-
-local function CanViewNotes()
-  if not IsInGuild or not IsInGuild() then return false end
-  if not C_GuildInfo or type(C_GuildInfo.CanViewOfficerNote) ~= "function" then return false end
-  local ok, can = pcall(C_GuildInfo.CanViewOfficerNote)
-  return ok and U.Plain(can) == true
-end
-
-local function RefreshGuildTags()
-  wipe(guildTags)
-  anyGuildTag = false
-  if not CanViewNotes() or type(GetNumGuildMembers) ~= "function" then return end
-  for i = 1, (GetNumGuildMembers() or 0) do
-    local name, _, _, _, _, _, _, officerNote = GetGuildRosterInfo(i)
-    name, officerNote = U.Plain(name), U.Plain(officerNote)
-    if name and LL.HasRLTag(officerNote) then
-      local id = U.CharIdentity(name)
-      if id then
-        guildTags[id] = true
-        anyGuildTag = true
-      end
-    end
-  end
-end
-
-local function RequestGuildRoster()
-  if IsInGuild and IsInGuild() and C_GuildInfo and type(C_GuildInfo.GuildRoster) == "function" then
-    pcall(C_GuildInfo.GuildRoster)
-  end
-end
-
-local function HasTag(name)
-  local id = U.CharIdentity(name)
-  return id ~= nil and guildTags[id] == true
-end
-
-local function Gate(isLeader, isAppointed)
-  return LL.GateDecision({
-    hasTag = HasTag(MyName()),
-    anyTag = anyGuildTag,
-    canViewNotes = CanViewNotes(),
-    isLeader = isLeader,
-    isAppointed = isAppointed,
-  })
-end
-
--- Officers get one local note per sender (rate-limited); messages stay accepted.
-local function WarnIfUntagged(name)
-  if not name or name == "" then return end
-  if not LL.SenderWarning({ hasTag = HasTag(name), anyTag = anyGuildTag, canViewNotes = CanViewNotes() }) then
-    return
-  end
-  local id = U.CharIdentity(name) or name
-  local now = U.WallTime()
-  if senderWarned[id] and now - senderWarned[id] < SENDER_WARN_SEC then return end
-  senderWarned[id] = now
-  U.Print(string.format(U.L("LOOT_GATE_SENDER_WARN"), U.DisplayCharName(name)))
-end
-
--- Raid leader or appointed loot master, before the officer-note gate.
-local function HasMasterRole()
-  if not IsInRaid or not IsInRaid() then return false, false end
-  if designated and designated ~= "" then
-    return false, Same(designated, MyName())
-  end
-  return IsLeader(), false
-end
-
-function LM:IsMaster()
-  local isLeader, isAppointed = HasMasterRole()
-  if not (isLeader or isAppointed) then return false end
-  return (Gate(isLeader, isAppointed))
-end
-
--- Leader may appoint a loot master (gate applies to the leader too).
-local function MayAppoint()
-  if not IsInRaid or not IsInRaid() or not IsLeader() then return false end
-  return (Gate(true, false))
-end
-
-function LM:MasterName()
-  if designated and designated ~= "" then return designated end
+local function LeaderName()
   for _, r in ipairs(Roster()) do
     if r.rank == 2 then return r.name end
   end
   return nil
+end
+
+-- The game's master looter, only while master loot is the loot method.
+local function MasterLooterName()
+  if not C_PartyInfo or type(C_PartyInfo.GetLootMethod) ~= "function" then return nil end
+  local method = U.Plain((C_PartyInfo.GetLootMethod()))
+  if not Enum or not Enum.LootMethod or method ~= Enum.LootMethod.Masterlooter then return nil end
+  for _, r in ipairs(Roster()) do
+    if r.isML then return r.name end
+  end
+  return nil
+end
+
+-- Raid leader, appointed loot master or master looter, from this client's own
+-- roster (rules: LL.IsAuthority).
+local function IsAuthorityName(name)
+  if not IsInRaid or not IsInRaid() then return false end
+  return LL.IsAuthority({
+    name = name,
+    leader = LeaderName(),
+    designated = designated,
+    masterLooter = MasterLooterName(),
+    same = Same,
+  })
+end
+
+function LM:IsMaster()
+  return IsAuthorityName(MyName())
+end
+
+-- Who may open the loot window (LL.CanOpenWindow). Raiders without access
+-- still get the roll popup.
+local function CanOpenWindow()
+  local inRaid = IsInRaid and IsInRaid() and true or false
+  return LL.CanOpenWindow({ inRaid = inRaid, isAuthority = LM:IsMaster() })
+end
+
+function LM:MasterName()
+  if designated and designated ~= "" then return designated end
+  return LeaderName()
+end
+
+-- Own sequence number for authority messages; stored in SavedVariables so it
+-- keeps rising after /reload (receivers drop old and repeated numbers).
+local function NextSeq()
+  local s = Settings()
+  s.seq = LL.NextSeq(s.seq, Now())
+  return s.seq
 end
 
 -- Chat --------------------------------------------------------------------
@@ -291,11 +255,6 @@ end
 -- Evening ---------------------------------------------------------------------
 
 function LM:StartEvening()
-  local isLeader, isAppointed = HasMasterRole()
-  if (isLeader or isAppointed) and not self:IsMaster() then
-    U.Print(U.L("LOOT_GATE_UNTAGGED"))
-    return nil
-  end
   local st = Store()
   if not st then
     U.Print(U.L("LOOT_NO_STORE"))
@@ -415,24 +374,34 @@ end
 
 local function ShowPopup(entryId, itemId, endsAt, eligible) end -- defined below
 
-function LM:StartRoll(e, eligible)
+-- Countdown seconds for a new roll; 0 = open until "End roll".
+local function RollSeconds()
+  local s = Settings()
+  return s.useCountdown and s.countdown or 0
+end
+
+-- seconds: nil = from the settings (re-rolls pass the first round's length).
+function LM:StartRoll(e, eligible, seconds)
   local ev = ActiveEvening()
   if not ev or not e or not self:IsMaster() then return end
   if RollingEntry(ev) and RollingEntry(ev) ~= e then
     U.Print(U.L("LOOT_ROLL_BUSY"))
     return
   end
-  local ok = LL.StartRoll(e, Now(), LL.ROLL_SECONDS, eligible)
+  seconds = seconds or RollSeconds()
+  local ok = LL.StartRoll(e, Now(), seconds, eligible)
   if not ok then return end
-  announcedFive[e.id] = nil
+  ticksDone[e.id] = {}
   if eligible then
     Say(string.format(U.L("LOOT_CHAT_REROLL"), ItemLabel(e), table.concat(eligible, ", ")), true)
+  elseif seconds > 0 then
+    Say(string.format(U.L("LOOT_CHAT_ROLL_START"), ItemLabel(e), seconds), true)
   else
-    Say(string.format(U.L("LOOT_CHAT_ROLL_START"), ItemLabel(e), LL.ROLL_SECONDS), true)
+    Say(string.format(U.L("LOOT_CHAT_ROLL_START_OPEN"), ItemLabel(e)), true)
   end
-  GR.Comm:SendRaid(P.EncodeLMS(e.id, e.itemId, e.rollEndsAt, LL.ROLL_SECONDS, eligible))
+  GR.Comm:SendRaid(P.EncodeLMS(MyName(), NextSeq(), e.id, e.itemId, e.rollEndsAt or 0, seconds, eligible))
   -- The loot master may roll too.
-  ShowPopup(e.id, e.itemId, e.rollEndsAt, eligible)
+  ShowPopup(e.id, e.itemId, e.rollEndsAt or 0, eligible)
   EnsureTicker()
   RequestRefresh()
 end
@@ -449,17 +418,30 @@ local function TryInspect(e, name)
 end
 
 local function FinishRoll(e)
+  if not e or e.state ~= "rolling" then return end
+  Say(string.format(U.L("LOOT_CHAT_ROLL_END"), ItemLabel(e)), false)
+  GR.Comm:SendRaid(P.EncodeLME(MyName(), NextSeq(), e.id))
+  if popupEntry and popupEntry.entryId == e.id then
+    if popup then popup:Hide() end
+    popupEntry = nil
+  end
   local res = LL.FinishRoll(e)
   if not res then return end
   if res.kind == "tie" then
     Say(string.format(U.L("LOOT_CHAT_TIE"), table.concat(res.players, ", "), res.roll), false)
-    LM:StartRoll(e, res.players)
+    LM:StartRoll(e, res.players, e.rollSeconds)
   elseif res.kind == "none" then
     Say(string.format(U.L("LOOT_CHAT_NO_ROLLS"), ItemLabel(e)), false)
   else
     TryInspect(e, res.player)
   end
   RequestRefresh()
+end
+
+-- "End roll": closes a running roll now (open roll or countdown).
+function LM:EndRoll(e)
+  if not e or not self:IsMaster() or e.state ~= "rolling" then return end
+  FinishRoll(e)
 end
 
 local function OnSystemMessage(msg)
@@ -484,21 +466,77 @@ local function OnSystemMessage(msg)
   if ok then RequestRefresh() end
 end
 
+-- Bags --------------------------------------------------------------------------
+
+-- First unlocked copy of itemId in the bags; `skip` = { ["bag:slot"] = true }.
+local function FindInBags(itemId, skip)
+  if not C_Container then return nil end
+  for bag = 0, 5 do
+    local n = C_Container.GetContainerNumSlots(bag) or 0
+    for slot = 1, n do
+      if C_Container.GetContainerItemID(bag, slot) == itemId and not (skip and skip[bag .. ":" .. slot]) then
+        local info = C_Container.GetContainerItemInfo(bag, slot)
+        if not (info and info.isLocked) then return bag, slot end
+      end
+    end
+  end
+  return nil
+end
+
+-- Seconds left to trade itemId, read from the bag item tooltip
+-- (BIND_TRADE_TIME_REMAINING). Lowest value over all copies; nil if unknown.
+local function TooltipTradeLeft(itemId)
+  if not C_Container or not C_TooltipInfo or type(C_TooltipInfo.GetBagItem) ~= "function" then return nil end
+  local fmt = BIND_TRADE_TIME_REMAINING
+  if type(fmt) ~= "string" then return nil end
+  local best
+  for bag = 0, 5 do
+    for slot = 1, (C_Container.GetContainerNumSlots(bag) or 0) do
+      if C_Container.GetContainerItemID(bag, slot) == itemId then
+        local ok, data = pcall(C_TooltipInfo.GetBagItem, bag, slot)
+        for _, line in ipairs(ok and type(data) == "table" and data.lines or {}) do
+          local left = LL.ParseTradeTimeLeft(U.Plain(line.leftText), fmt)
+          if left and (not best or left < best) then best = left end
+        end
+      end
+    end
+  end
+  return best
+end
+
+-- Tooltip reads are cached per entry for a minute.
+local TOOLTIP_TTL = 60
+local tradeLeftCache = {}  -- entry id -> { left, at }
+
+local function TradeLeftFromTooltip(e)
+  if not e or not e.itemId then return nil end
+  local now = Now()
+  local c = tradeLeftCache[e.id]
+  if not c or now - c.at >= TOOLTIP_TTL then
+    c = { left = TooltipTradeLeft(e.itemId), at = now }
+    tradeLeftCache[e.id] = c
+  end
+  if not c.left then return nil end
+  return c.left - (now - c.at)
+end
+
 function LM:Tick()
   local now = Now()
   local ev = ActiveEvening()
   local e = ev and RollingEntry(ev)
-  if e and self:IsMaster() then
-    local left = (e.rollEndsAt or now) - now
-    if left <= 5 and left > 0 and not announcedFive[e.id] then
-      announcedFive[e.id] = true
-      Say(string.format(U.L("LOOT_CHAT_FIVE"), ItemLabel(e)), false)
+  if e and self:IsMaster() and e.rollEndsAt then
+    ticksDone[e.id] = ticksDone[e.id] or {}
+    local tick = LL.CountdownTick(e.rollSeconds, e.rollEndsAt - now, ticksDone[e.id])
+    if tick then
+      ticksDone[e.id][tick] = true
+      Say(string.format(U.L("LOOT_CHAT_SECONDS_LEFT"), ItemLabel(e), tick), false)
     end
-    if now > (e.rollEndsAt or 0) + LL.ROLL_GRACE then
+    if now > e.rollEndsAt + LL.ROLL_GRACE then
       FinishRoll(e)
     end
   end
-  if popupEntry and now > popupEntry.endsAt + LL.ROLL_GRACE then
+  -- Popups of open rolls (endsAt 0) wait for the end message.
+  if popupEntry and popupEntry.endsAt > 0 and now > popupEntry.endsAt + LL.ROLL_GRACE then
     if popup then popup:Hide() end
     popupEntry = nil
   end
@@ -507,7 +545,7 @@ function LM:Tick()
     if ClearInspectPlayer then ClearInspectPlayer() end
   end
   if ev and self:IsMaster() then
-    for _, w in ipairs(LL.TradeWarnings(ev, now)) do
+    for _, w in ipairs(LL.TradeWarnings(ev, now, TradeLeftFromTooltip)) do
       U.Print(string.format(U.L("LOOT_TRADE_WINDOW_WARN"), ItemLabel(w.entry), math.ceil(w.left / 60)))
     end
   end
@@ -537,12 +575,16 @@ function LM:Award(e, winner, kind, roll)
   if not e or not self:IsMaster() then return end
   -- Bank, disenchant or the loot master wins it: the item stays where it is.
   local keep = kind == "bank" or kind == "disenchant" or Same(winner, MyName())
+  local before = LL.LastAward(e)
+  local prevWinner = before and before.kind ~= "bank" and before.kind ~= "disenchant" and before.winner
   local prevId = LL.EquippedFor(e, winner, Same)
   LL.Award(e, winner, kind, Now(), {
     roll = roll, prevId = prevId, prevName = ItemNameFor(prevId), keep = keep,
   })
   local label = ItemLabel(e)
-  if kind == "roll" then
+  if prevWinner and (kind == "roll" or kind == "manual") and not Same(prevWinner, winner) then
+    Say(string.format(U.L("LOOT_CHAT_REASSIGN"), label, winner, prevWinner), false)
+  elseif kind == "roll" then
     Say(string.format(U.L("LOOT_CHAT_WINNER"), label, winner, roll or 0), false)
   elseif kind == "manual" then
     Say(string.format(U.L("LOOT_CHAT_MANUAL"), label, winner), false)
@@ -551,7 +593,7 @@ function LM:Award(e, winner, kind, roll)
   elseif kind == "bank" then
     Say(string.format(U.L("LOOT_CHAT_BANK"), label), false)
   end
-  GR.Comm:SendRaid(P.EncodeLMW(e.id, winner, kind, roll or 0))
+  GR.Comm:SendRaid(P.EncodeLMW(MyName(), NextSeq(), e.id, winner, kind, roll or 0))
   if not keep then TryDeliver(e) end
   RequestRefresh()
 end
@@ -599,7 +641,29 @@ local function OnLootSlotCleared(slot)
   end
 end
 
--- "Give now": open the trade; TRADE_SHOW puts the item into the first free slot.
+-- Trade distance (index 2). Unknown counts as in range: the game then says why.
+local function InTradeRange(unit)
+  if type(CheckInteractDistance) ~= "function" then return true end
+  local ok, inRange = pcall(CheckInteractDistance, unit, 2)
+  if not ok then return true end
+  return U.Plain(inRange) and true or false
+end
+
+-- Winner too far away for a trade: whisper them, at most every WHISPER_GAP seconds each.
+local WHISPER_GAP = 30
+local whispered = {}      -- CharIdentity -> last whisper time
+
+local function WhisperToTrade(r, e)
+  local now = Now()
+  if whispered[r.id] and now - whispered[r.id] < WHISPER_GAP then return end
+  whispered[r.id] = now
+  local msg = string.format(U.L("LOOT_WHISPER_COME_TRADE"), ItemLabel(e))
+  local sent = C_ChatInfo and C_ChatInfo.SendChatMessage
+    and pcall(C_ChatInfo.SendChatMessage, msg, "WHISPER", nil, r.full or r.name)
+  U.Print(string.format(U.L(sent and "LOOT_WHISPERED" or "LOOT_TOO_FAR"), r.name))
+end
+
+-- "Give now": open the trade; TRADE_SHOW puts the owed items into free slots.
 -- The trade is never accepted automatically.
 function LM:GiveNow(e)
   local w = LL.LastAward(e)
@@ -610,22 +674,13 @@ function LM:GiveNow(e)
     U.Print(string.format(U.L("LOOT_NOT_IN_RAID"), w.winner))
     return
   end
-  pendingTrade = e
+  if not InTradeRange(r.unit) then
+    WhisperToTrade(r, e)
+    return
+  end
   InitiateTrade(r.unit)
 end
 
-local function FindInBags(itemId)
-  for bag = 0, 5 do
-    local n = C_Container.GetContainerNumSlots(bag) or 0
-    for slot = 1, n do
-      if C_Container.GetContainerItemID(bag, slot) == itemId then
-        local info = C_Container.GetContainerItemInfo(bag, slot)
-        if not (info and info.isLocked) then return bag, slot end
-      end
-    end
-  end
-  return nil
-end
 
 local function TradeItemIds()
   local ids = {}
@@ -636,26 +691,40 @@ local function TradeItemIds()
   return ids
 end
 
+-- Puts every item owed to the trade partner into free trade slots (1-6).
+-- Works for "Give now" and for trades the winner opens. Never accepts.
+local function FillTrade(partner)
+  local ev = ActiveEvening()
+  if not ev or not LM:IsMaster() then return end
+  local r = FindRaider(partner)
+  local owed = LL.OwedTo(ev, r and r.name or U.DisplayCharName(partner), Same)
+  local usedBag, usedSlot = {}, {}
+  for _, e in ipairs(owed) do
+    local free
+    for i = 1, 6 do
+      if not usedSlot[i] and not GetTradePlayerItemLink(i) then
+        free = i
+        break
+      end
+    end
+    if not free then return end
+    local bag, slot = FindInBags(e.itemId, usedBag)
+    if bag then
+      usedBag[bag .. ":" .. slot] = true
+      usedSlot[free] = true
+      C_Container.PickupContainerItem(bag, slot)
+      ClickTradeButton(free)
+    else
+      U.Print(string.format(U.L("LOOT_ITEM_NOT_IN_BAGS"), ItemLabel(e)))
+    end
+  end
+end
+
 local function OnTradeShow()
   tradePartner = U.Plain(UnitName("NPC"))
   tradeSnapshot, tradeClosedAt = nil, nil
-  local e = pendingTrade
-  pendingTrade = nil
-  if not e or not tradePartner then return end
-  local w = LL.LastAward(e)
-  if not w or not Same(w.winner, tradePartner) then return end
-  local bag, slot = FindInBags(e.itemId)
-  if not bag then
-    U.Print(string.format(U.L("LOOT_ITEM_NOT_IN_BAGS"), ItemLabel(e)))
-    return
-  end
-  for i = 1, 6 do
-    if not GetTradePlayerItemLink(i) then
-      C_Container.PickupContainerItem(bag, slot)
-      ClickTradeButton(i)
-      return
-    end
-  end
+  if not tradePartner then return end
+  FillTrade(tradePartner)
 end
 
 local function SnapshotTrade()
@@ -688,39 +757,16 @@ function LM:SetMaster(name)
     U.Print(U.L("LOOT_ONLY_LEADER"))
     return
   end
-  if not MayAppoint() then
-    U.Print(U.L("LOOT_GATE_UNTAGGED"))
-    return
-  end
   local r = name and name ~= "" and FindRaider(name) or nil
   if name and name ~= "" and not r then
     U.Print(string.format(U.L("LOOT_NOT_IN_RAID"), name))
     return
   end
-  if r and not LL.CanAppoint({ targetHasTag = HasTag(r.name), anyTag = anyGuildTag, canViewNotes = CanViewNotes() }) then
-    U.Print(string.format(U.L("LOOT_GATE_TARGET_UNTAGGED"), r.name))
-    return
-  end
   designated = r and r.name or ""
-  GR.Comm:SendRaid(P.EncodeLMA(designated, Now()))
+  GR.Comm:SendRaid(P.EncodeLMA(MyName(), NextSeq(), designated, Now()))
   lastLmaSent = Now()
   U.Print(string.format(U.L("LOOT_MASTER_SET"), self:MasterName() or "?"))
   RequestRefresh()
-end
-
-local function SenderIsLeader(sender)
-  local id = U.CharIdentity(sender)
-  for _, r in ipairs(Roster()) do
-    if r.rank == 2 and r.id == id then return true end
-  end
-  return false
-end
-
-local function SenderMayLead(sender)
-  local r = FindRaider(sender)
-  if not r then return false end
-  if designated and designated ~= "" then return Same(designated, r.name) end
-  return r.rank >= 1
 end
 
 -- Raider side -------------------------------------------------------------------
@@ -730,17 +776,73 @@ local function ObservedEvening()
   return observed
 end
 
+-- Every loot message is checked against this client's own raid roster
+-- (LL.CheckAuthorityMessage / LL.CheckRaiderMessage); anything else is dropped.
+local seqs = {}           -- sender identity -> seen sequence numbers
+local dropped = {}        -- reason -> count (diagnostics)
+
+local function Drop(why)
+  dropped[why] = (dropped[why] or 0) + 1
+  return false
+end
+
+local function VerifyAuthority(tag, sender, data)
+  sender = U.Plain(sender)
+  local r = sender and FindRaider(sender)
+  if not r then return Drop(sender and "not_raider" or "unverified") end
+  local ok, why = LL.CheckAuthorityMessage(tag, data, {
+    sender = sender,
+    same = Same,
+    senderIsLeader = r.rank == 2,
+    senderIsAuthority = IsAuthorityName(r.name),
+    seqs = seqs,
+    key = r.id,
+  })
+  if not ok then return Drop(why) end
+  return true
+end
+
+local function VerifyRaider(sender, data)
+  sender = U.Plain(sender)
+  local r = sender and FindRaider(sender)
+  local ev = ActiveEvening()
+  local active = ev and RollingEntry(ev)
+  local ok, why = LL.CheckRaiderMessage(data, {
+    sender = sender,
+    inRaid = r ~= nil,
+    activeEntryId = active and active.id,
+  })
+  if not ok then return Drop(why) end
+  return r, active
+end
+
 local function OnLootWire(_, tag, sender, data)
-  if tag == "LMA" then
-    if SenderIsLeader(sender) then
-      WarnIfUntagged(sender)
-      if data.master ~= "" then WarnIfUntagged(data.master) end
-      designated = data.master
+  if tag == "LMR" then
+    if not LM:IsMaster() then return end
+    local r, e = VerifyRaider(sender, data)
+    if r and e and data.itemId > 0 then
+      LL.SetEquipped(e, r.name, data.itemId)
       RequestRefresh()
     end
+    return
+  end
+  if not VerifyAuthority(tag, sender, data) then return end
+  if tag == "LMA" then
+    designated = data.master
+    RequestRefresh()
+  elseif tag == "LME" then
+    if popupEntry and popupEntry.entryId == data.entryId then
+      if popup then popup:Hide() end
+      popupEntry = nil
+    end
+    if not LM:IsMaster() then
+      local e = LL.FindEntry(ObservedEvening(), data.entryId)
+      if e and e.state == "rolling" then
+        e.state, e.rollEndsAt = "confirm", nil
+        RequestRefresh()
+      end
+    end
   elseif tag == "LMS" then
-    if not SenderMayLead(sender) then return end
-    WarnIfUntagged(sender)
     if not LM:IsMaster() then
       local ov = ObservedEvening()
       local e = LL.FindEntry(ov, data.entryId)
@@ -749,19 +851,10 @@ local function OnLootWire(_, tag, sender, data)
           state = "rolling", rolls = {}, awards = {}, deliveries = {}, equipped = {} }
         ov.entries[#ov.entries + 1] = e
       end
-      e.state, e.rollEndsAt = "rolling", data.endsAt
+      e.state, e.rollEndsAt = "rolling", data.endsAt > 0 and data.endsAt or nil
     end
     ShowPopup(data.entryId, data.itemId, data.endsAt, data.eligible)
-  elseif tag == "LMR" then
-    local ev = ActiveEvening()
-    local e = ev and LM:IsMaster() and LL.FindEntry(ev, data.entryId)
-    local r = FindRaider(sender)
-    if e and r and data.itemId > 0 then
-      LL.SetEquipped(e, r.name, data.itemId)
-      RequestRefresh()
-    end
   elseif tag == "LMW" then
-    if not SenderMayLead(sender) then return end
     if popupEntry and popupEntry.entryId == data.entryId then
       if popup then popup:Hide() end
       popupEntry = nil
@@ -785,7 +878,7 @@ local function OnRosterUpdate()
   -- The leader repeats the assignment so late joiners know the loot master.
   if IsLeader() and designated and designated ~= "" and Now() - lastLmaSent >= LMA_RESEND_SEC then
     lastLmaSent = Now()
-    GR.Comm:SendRaid(P.EncodeLMA(designated, Now()))
+    GR.Comm:SendRaid(P.EncodeLMA(MyName(), NextSeq(), designated, Now()))
   end
 end
 
@@ -867,9 +960,12 @@ local function EnsurePopup()
       self:Hide()
       return
     end
-    local left = popupEntry.endsAt - Now()
-    if left < 0 then left = 0 end
-    self.timer:SetText(string.format(U.L("LOOT_SECONDS_LEFT"), left))
+    if popupEntry.endsAt > 0 then
+      local left = math.max(0, popupEntry.endsAt - Now())
+      self.timer:SetText(string.format(U.L("LOOT_SECONDS_LEFT"), left))
+    else
+      self.timer:SetText(U.L("LOOT_POPUP_OPEN"))
+    end
     if not self.link then
       self.link = ItemLinkFor(popupEntry.itemId)
       if self.link then self.item:SetText(self.link) end
@@ -1020,7 +1116,7 @@ local function EnsureFrame()
   if frame then return frame end
   local s = Settings()
   frame = CreateFrame("Frame", "AngryMurlocsLootFrame", UIParent, "BasicFrameTemplateWithInset")
-  frame:SetSize(640, 492)
+  frame:SetSize(640, 470)
   U.MakeMovable(frame, {
     getPoint = function() return s.point end,
     setPoint = function(pt) s.point = pt end,
@@ -1088,15 +1184,9 @@ local function EnsureFrame()
   -- Detail (right)
   local box = CreateFrame("Frame", nil, frame)
   box:SetPoint("TOPLEFT", listBox, "TOPRIGHT", 8, 0)
-  box:SetPoint("BOTTOMRIGHT", -12, 32)
+  box:SetPoint("BOTTOMRIGHT", -12, 12)
   T.ApplyPanelBackdrop(box, T.BG_ALT)
 
-  -- Officer-note gate hint (bottom line).
-  frame.gate = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  frame.gate:SetPoint("BOTTOMLEFT", 14, 10)
-  frame.gate:SetPoint("BOTTOMRIGHT", -14, 10)
-  frame.gate:SetJustifyH("LEFT")
-  T.SetTextColor(frame.gate, T.WARN)
   detail.box = box
   detail.item = CreateFrame("Button", nil, box)
   detail.item:SetPoint("TOPLEFT", 8, -8)
@@ -1137,11 +1227,39 @@ local function EnsureFrame()
     rollRows[i] = row
   end
 
+  -- Start roll / End roll (same button), countdown on or off with its length.
   detail.rollBtn = Button(box, "LOOT_BTN_START_ROLL", 134, function()
     local e = SelectedEntry(ShownEvening())
-    if e then LM:StartRoll(e) end
+    if not e then return end
+    if e.state == "rolling" then LM:EndRoll(e) else LM:StartRoll(e) end
   end)
   detail.rollBtn:SetPoint("BOTTOMLEFT", 8, 66)
+  detail.countdownCb = CreateFrame("CheckButton", nil, box, "UICheckButtonTemplate")
+  detail.countdownCb:SetSize(22, 22)
+  detail.countdownCb:SetPoint("BOTTOMLEFT", detail.rollBtn, "TOPLEFT", -2, 4)
+  detail.countdownCb:SetScript("OnClick", function(self)
+    Settings().useCountdown = self:GetChecked() and true or false
+    Refresh()
+  end)
+  local cdLabel = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  cdLabel:SetPoint("LEFT", detail.countdownCb, "RIGHT", 2, 0)
+  cdLabel:SetText(U.L("LOOT_COUNTDOWN"))
+  detail.countdownBox = CreateFrame("EditBox", nil, box, "InputBoxTemplate")
+  detail.countdownBox:SetSize(36, 20)
+  detail.countdownBox:SetPoint("LEFT", cdLabel, "RIGHT", 10, 0)
+  detail.countdownBox:SetAutoFocus(false)
+  detail.countdownBox:SetNumeric(true)
+  detail.countdownBox:SetMaxLetters(3)
+  local function SaveCountdown(self)
+    Settings().countdown = LL.ClampCountdown(self:GetText())
+    self:SetText(tostring(Settings().countdown))
+    self:ClearFocus()
+  end
+  detail.countdownBox:SetScript("OnEnterPressed", SaveCountdown)
+  detail.countdownBox:SetScript("OnEditFocusLost", SaveCountdown)
+  local cdUnit = box:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  cdUnit:SetPoint("LEFT", detail.countdownBox, "RIGHT", 4, 0)
+  cdUnit:SetText(U.L("LOOT_COUNTDOWN_UNIT"))
   detail.confirmBtn = Button(box, "LOOT_BTN_CONFIRM", 134, function()
     local e = SelectedEntry(ShownEvening())
     if e and e.candidate then LM:Award(e, e.candidate.player, "roll", e.candidate.roll) end
@@ -1169,7 +1287,6 @@ local function EnsureFrame()
   detail.bankBtn:SetPoint("LEFT", detail.deBtn, "RIGHT", 4, 0)
 
   frame:SetScript("OnShow", function()
-    RequestGuildRoster()
     EnsureTicker()
     Refresh()
   end)
@@ -1218,8 +1335,18 @@ end
 
 Refresh = function()
   if not frame then return end
+  -- Lost access (no longer leader / loot master): close.
+  if frame:IsShown() and not CanOpenWindow() then
+    frame:Hide()
+    U.Print(U.L("LOOT_WINDOW_NO_ACCESS"))
+    return
+  end
   local ev, editable = ShownEvening()
   local master = LM:IsMaster()
+  local s = Settings()
+  detail.countdownCb:SetChecked(s.useCountdown)
+  if not detail.countdownBox:HasFocus() then detail.countdownBox:SetText(tostring(s.countdown)) end
+  if master then detail.countdownCb:Show() detail.countdownBox:Show() else detail.countdownCb:Hide() detail.countdownBox:Hide() end
   local masterName = LM:MasterName()
   if IsInRaid and IsInRaid() then
     frame.status:SetText(string.format(U.L("LOOT_STATUS_MASTER"), masterName or "?")
@@ -1227,19 +1354,10 @@ Refresh = function()
   else
     frame.status:SetText(U.L("LOOT_STATUS_NO_RAID"))
   end
-  local isLeader, isAppointed = HasMasterRole()
-  local role = isLeader or isAppointed
-  local _, gateWhy = Gate(isLeader, isAppointed)
-  if role and gateWhy == "unverifiable" and IsInGuild and IsInGuild() then
-    frame.gate:SetText(U.L("LOOT_GATE_NO_NOTES"))
-  elseif role and gateWhy == "untagged" then
-    frame.gate:SetText(U.L("LOOT_GATE_UNTAGGED"))
-  else
-    frame.gate:SetText("")
-  end
   frame.eveningBtn:SetText(U.L(ActiveEvening() and "LOOT_BTN_EVENING_END" or "LOOT_BTN_EVENING_START"))
-  SetEnabled(frame.eveningBtn, master or ActiveEvening() ~= nil, role or ActiveEvening() ~= nil)
-  SetEnabled(frame.masterBtn, MayAppoint(), IsLeader() and IsInRaid() and true or false)
+  SetEnabled(frame.eveningBtn, master or ActiveEvening() ~= nil, master or ActiveEvening() ~= nil)
+  local leads = IsLeader() and IsInRaid() and true or false
+  SetEnabled(frame.masterBtn, leads, leads)
   SetEnabled(frame.exportBtn, ev ~= nil and ev ~= observed, true)
 
   if ev and ev ~= observed then
@@ -1287,13 +1405,15 @@ Refresh = function()
   local stateText = StateText(e)
   if e.state == "rolling" and e.rollEndsAt then
     stateText = stateText .. " · " .. string.format(U.L("LOOT_SECONDS_LEFT"), math.max(0, e.rollEndsAt - Now()))
+  elseif e.state == "rolling" then
+    stateText = stateText .. " · " .. U.L("LOOT_ROLL_OPEN")
   end
   detail.state:SetText(stateText)
   local hint = ""
   if e.state == "confirm" and e.candidate then
     hint = string.format(U.L("LOOT_HINT_CONFIRM"), e.candidate.player, e.candidate.roll)
   elseif e.state == "awarded" and e.droppedAt then
-    local left = e.droppedAt + LL.TRADE_WINDOW - Now()
+    local left = LL.TradeTimeLeft(e, Now(), TradeLeftFromTooltip(e))
     if left > 0 then hint = string.format(U.L("LOOT_HINT_TRADE_LEFT"), math.ceil(left / 60)) end
   end
   detail.hint:SetText(hint)
@@ -1318,7 +1438,9 @@ Refresh = function()
   local can = master and editable
   local rolling = RollingEntry(ev) ~= nil
   local open = e.state ~= "delivered"
-  SetEnabled(detail.rollBtn, can and open and not rolling, master)
+  local isRolling = e.state == "rolling"
+  detail.rollBtn:SetText(U.L(isRolling and "LOOT_BTN_END_ROLL" or "LOOT_BTN_START_ROLL"))
+  SetEnabled(detail.rollBtn, can and (isRolling or (open and not rolling)), master)
   SetEnabled(detail.confirmBtn, can and e.state == "confirm" and e.candidate ~= nil, master)
   SetEnabled(detail.manualBtn, can and open and e.state ~= "rolling", master)
   SetEnabled(detail.giveBtn, can and e.state == "awarded", master)
@@ -1328,8 +1450,16 @@ Refresh = function()
 end
 
 function LM:Toggle()
-  local f = EnsureFrame()
-  if f:IsShown() then f:Hide() else f:Show() end
+  if frame and frame:IsShown() then
+    frame:Hide()
+    return false
+  end
+  if not CanOpenWindow() then
+    U.Print(U.L("LOOT_WINDOW_NO_ACCESS"))
+    return false
+  end
+  EnsureFrame():Show()
+  return true
 end
 
 -- Events ------------------------------------------------------------------------
@@ -1341,13 +1471,12 @@ local HANDLERS = {
   CHAT_MSG_LOOT = OnChatLoot,
   CHAT_MSG_SYSTEM = OnSystemMessage,
   ENCOUNTER_END = OnEncounterEnd,
-  GROUP_ROSTER_UPDATE = OnRosterUpdate,
-  PARTY_LEADER_CHANGED = function() designated = nil RequestRefresh() end,
-  INSPECT_READY = OnInspectReady,
-  GUILD_ROSTER_UPDATE = function()
-    RefreshGuildTags()
+  GROUP_ROSTER_UPDATE = function()
+    OnRosterUpdate()
     RequestRefresh()
   end,
+  PARTY_LEADER_CHANGED = function() designated = nil RequestRefresh() end,
+  INSPECT_READY = OnInspectReady,
   TRADE_SHOW = OnTradeShow,
   TRADE_PLAYER_ITEM_CHANGED = SnapshotTrade,
   TRADE_ACCEPT_UPDATE = SnapshotTrade,
@@ -1369,13 +1498,25 @@ function LM:OnEnable()
   end
   GR:BindMessage(self, "LOOT_WIRE", OnLootWire)
   if ActiveEvening() then EnsureTicker() end
-  RefreshGuildTags()
-  RequestGuildRoster()
 end
 
--- /am loot [quality 0-5 | master <name>]
+-- /am loot [quality 0-5 | master <name> | countdown <seconds>|on|off]
 function LM:Slash(arg)
   arg = arg or ""
+  local cd = arg:match("^countdown%s*(%S*)$")
+  if cd then
+    local s = Settings()
+    if cd == "off" then
+      s.useCountdown = false
+    elseif cd == "on" then
+      s.useCountdown = true
+    elseif tonumber(cd) then
+      s.useCountdown, s.countdown = true, LL.ClampCountdown(cd)
+    end
+    U.Print(s.useCountdown and string.format(U.L("LOOT_COUNTDOWN_ON"), s.countdown) or U.L("LOOT_COUNTDOWN_OFF"))
+    RequestRefresh()
+    return
+  end
   local q = arg:match("^quality%s+(%d)$")
   if q then
     Settings().minQuality = tonumber(q)
@@ -1410,5 +1551,7 @@ LM._test = {
   OnEncounterEnd = OnEncounterEnd,
   ActiveEvening = ActiveEvening,
   SetDesignated = function(n) designated = n end,
-  RefreshGuildTags = RefreshGuildTags,
+  Dropped = function() return dropped end,
+  NextSeq = NextSeq,
+  PopupEntry = function() return popupEntry end,
 }

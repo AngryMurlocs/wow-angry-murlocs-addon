@@ -110,6 +110,8 @@ local defaults = {
   },
   loot = {
     minQuality = 3, -- rare and better from the loot window / own loot
+    useCountdown = false, -- false: roll stays open until the loot master ends it
+    countdown = 20, -- seconds when useCountdown is on (5-120)
   },
   -- One-shot migration flags (nil = not yet run). Never re-overwrite user prefs after set.
   migrations = {

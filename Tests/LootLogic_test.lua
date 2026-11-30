@@ -137,10 +137,47 @@ local wv = LL.NewEvening("M", 0, "")
 local w1 = LL.AddItem(wv, { itemId = 1 }, 1000)
 local w2 = LL.AddItem(wv, { itemId = 2 }, 1000)
 LL.Award(w2, "P", "bank", 1001, { keep = true })
-check("no warning early", #LL.TradeWarnings(wv, 1000 + 7200 - 901) == 0)
-local warn = LL.TradeWarnings(wv, 1000 + 7200 - 900)
+check("bound loot trade window is four hours", LL.TRADE_WINDOW == 4 * 3600)
+check("no warning early", #LL.TradeWarnings(wv, 1000 + 14400 - 901) == 0)
+local warn = LL.TradeWarnings(wv, 1000 + 14400 - 900)
 check("warning at 15 min", #warn == 1 and warn[1].entry == w1)
-check("warning once", #LL.TradeWarnings(wv, 1000 + 7200 - 100) == 0)
+check("warning once", #LL.TradeWarnings(wv, 1000 + 14400 - 100) == 0)
+-- Time read from the item tooltip wins over the estimate from the drop time.
+local tv = LL.NewEvening("M", 0, "")
+local t1 = LL.AddItem(tv, { itemId = 1 }, 1000)
+local fromTooltip = function(e) if e == t1 then return 600 end end
+check("tooltip time used", LL.TradeTimeLeft(t1, 1001, 600) == 600 and LL.TradeTimeLeft(t1, 1001) == 14399)
+local tw = LL.TradeWarnings(tv, 1001, fromTooltip)
+check("warning from tooltip time", #tw == 1 and tw[1].left == 600)
+
+-- Tooltip line "... for the next %s." (BIND_TRADE_TIME_REMAINING)
+local EN_TRADE = "You may trade this item with players that were also eligible to loot this item for the next %s."
+local DE_TRADE = "Ihr könnt diesen Gegenstand für die nächsten %s mit Spielern handeln, die ebenfalls berechtigt waren, diese Beute zu erhalten."
+local TP = LL.ParseTradeTimeLeft
+check("EN hours and minutes", TP(EN_TRADE:format("3 hours 59 min"), EN_TRADE) == 3 * 3600 + 59 * 60)
+check("EN one hour", TP(EN_TRADE:format("1 hour"), EN_TRADE) == 3600)
+check("EN minutes only", TP(EN_TRADE:format("12 min"), EN_TRADE) == 720)
+check("EN seconds", TP(EN_TRADE:format("45 sec"), EN_TRADE) == 45)
+check("DE Std. and Min.", TP(DE_TRADE:format("1 Std. 5 Min."), DE_TRADE) == 3900)
+check("DE Sek.", TP(DE_TRADE:format("30 Sek."), DE_TRADE) == 30)
+check("other tooltip line", TP("Soulbound", EN_TRADE) == nil and TP(nil, EN_TRADE) == nil)
+check("no format", TP(EN_TRADE:format("1 hour"), nil) == nil)
+check("unknown unit", TP(EN_TRADE:format("2 fortnights"), EN_TRADE) == nil)
+
+-- Items owed to a player (awarded, not yet handed over), oldest first
+local ov = LL.NewEvening("M", 0, "")
+local o1 = LL.AddItem(ov, { itemId = 11 }, 10)
+local o2 = LL.AddItem(ov, { itemId = 12 }, 20)
+local o3 = LL.AddItem(ov, { itemId = 13 }, 30)
+local o4 = LL.AddItem(ov, { itemId = 14 }, 40)
+LL.Award(o1, "Tok", "roll", 11, { roll = 50 })
+LL.Award(o2, "Mira", "manual", 21)
+LL.Award(o3, "tok", "manual", 31)
+LL.Award(o4, "Tok", "manual", 41)
+LL.Deliver(o4, "Tok", "trade", 42)
+local owed = LL.OwedTo(ov, "Tok")
+check("owed items oldest first, delivered skipped", #owed == 2 and owed[1] == o1 and owed[2] == o3)
+check("nothing owed", #LL.OwedTo(ov, "Jorn") == 0 and #LL.OwedTo(nil, "Tok") == 0)
 
 -- Bosses
 local bv = LL.NewEvening("M", 0, "")
@@ -150,26 +187,63 @@ check("recent encounter", LL.RecentEncounter(bv, 600) == 2)
 check("encounter too old", LL.RecentEncounter(bv, 5000) == nil)
 check("same boss later counts again", LL.AddBoss(bv, 1, "A", 100 + 3600) ~= nil)
 
--- Officer-note gate
-check("tag anywhere, any case", LL.HasRLTag("Tank, [am:Rl] seit 2026") and LL.HasRLTag("[AM:RL]"))
-check("no tag", not LL.HasRLTag("AM:RL") and not LL.HasRLTag("") and not LL.HasRLTag(nil))
-local G = LL.GateDecision
-check("not leader -> role", select(2, G({ hasTag = true, anyTag = true, canViewNotes = true })) == "role")
-check("cannot read notes -> allowed as before", G({ isLeader = true, canViewNotes = false, anyTag = true })
-  and select(2, G({ isLeader = true, canViewNotes = false })) == "unverifiable")
-check("no tag in guild -> leader allowed", select(2, G({ isLeader = true, canViewNotes = true, anyTag = false })) == "open")
-check("gate active, leader tagged", select(2, G({ isLeader = true, canViewNotes = true, anyTag = true, hasTag = true })) == "tagged")
-check("gate active, leader untagged blocked", G({ isLeader = true, canViewNotes = true, anyTag = true }) == false)
-check("appointed untagged blocked", select(2, G({ isAppointed = true, canViewNotes = true, anyTag = true })) == "untagged")
-check("appointed tagged allowed", G({ isAppointed = true, canViewNotes = true, anyTag = true, hasTag = true }))
-check("appoint untagged refused", not LL.CanAppoint({ canViewNotes = true, anyTag = true, targetHasTag = false }))
-check("appoint tagged ok", LL.CanAppoint({ canViewNotes = true, anyTag = true, targetHasTag = true }))
-check("appoint anyone when gate off", LL.CanAppoint({ canViewNotes = true, anyTag = false })
-  and LL.CanAppoint({ canViewNotes = false, anyTag = true }))
-check("sender warning only for officers with active gate", LL.SenderWarning({ canViewNotes = true, anyTag = true })
-  and not LL.SenderWarning({ canViewNotes = true, anyTag = true, hasTag = true })
-  and not LL.SenderWarning({ canViewNotes = false, anyTag = true })
-  and not LL.SenderWarning({ canViewNotes = true, anyTag = false }))
+-- Authority: raid leader, else the appointed loot master; master looter too
+local A = function(o) o.same = o.same or LL.DefaultSame return LL.IsAuthority(o) end
+check("leader without appointment", A({ name = "Grubb", leader = "Grubb" }))
+check("raider is no authority", not A({ name = "Mira", leader = "Grubb" }))
+check("appointed replaces leader", A({ name = "Jorn", leader = "Grubb", designated = "Jorn" })
+  and not A({ name = "Grubb", leader = "Grubb", designated = "Jorn" }))
+check("empty appointment = leader", A({ name = "Grubb", leader = "Grubb", designated = "" }))
+check("master looter counts too", A({ name = "Tok", leader = "Grubb", designated = "Jorn", masterLooter = "Tok" }))
+check("no name, no authority", not A({ name = nil, leader = "Grubb" }) and not A({ name = "Grubb" }))
+
+-- Window access
+local W = LL.CanOpenWindow
+check("authority in raid opens", W({ inRaid = true, isAuthority = true }))
+check("authority outside raid denied", not W({ inRaid = false, isAuthority = true }))
+check("raider denied", not W({ inRaid = true, isAuthority = false }))
+
+-- Sequence numbers (replay guard)
+check("next seq rises from stored", LL.NextSeq(5, 3) == 6)
+check("next seq never below wall time", LL.NextSeq(5, 1000) == 1000 and LL.NextSeq(nil, 0) == 1)
+local seqs = {}
+check("first seq accepted", LL.AcceptSeq(seqs, "grubb", 100))
+check("duplicate dropped", not LL.AcceptSeq(seqs, "grubb", 100))
+check("higher accepted", LL.AcceptSeq(seqs, "grubb", 105))
+check("slightly late one inside the window accepted once", LL.AcceptSeq(seqs, "grubb", 103)
+  and not LL.AcceptSeq(seqs, "grubb", 103))
+check("old one outside the window dropped", not LL.AcceptSeq(seqs, "grubb", 105 - LL.SEQ_WINDOW))
+check("other sender has its own counter", LL.AcceptSeq(seqs, "jorn", 1))
+check("bad seq dropped", not LL.AcceptSeq(seqs, "grubb", nil) and not LL.AcceptSeq(seqs, nil, 200))
+
+-- Authority messages: sender verified against this client's own state
+local C = LL.CheckAuthorityMessage
+local function Ctx(o)
+  o.same = LL.DefaultSame
+  o.seqs = o.seqs or {}
+  o.key = o.key or (o.sender and o.sender:lower())
+  return o
+end
+check("leader appointment ok", C("LMA", { from = "Grubb", seq = 1 }, Ctx({ sender = "Grubb", senderIsLeader = true })))
+check("secret sender dropped", select(2, C("LMA", { from = "Grubb", seq = 1 }, Ctx({ sender = nil, senderIsLeader = true }))) == "unverified")
+check("from must equal sender", select(2, C("LMS", { from = "Grubb", seq = 1 }, Ctx({ sender = "Tok", senderIsAuthority = true }))) == "spoofed")
+check("appointment only from the leader", select(2, C("LMA", { from = "Jorn", seq = 1 }, Ctx({ sender = "Jorn", senderIsAuthority = true }))) == "not_leader")
+check("roll start only from the authority", select(2, C("LMS", { from = "Tok", seq = 1 }, Ctx({ sender = "Tok", senderIsLeader = true }))) == "not_authority")
+check("award from the authority ok", C("LMW", { from = "Jorn", seq = 1 }, Ctx({ sender = "Jorn", senderIsAuthority = true })))
+check("unknown tag dropped", select(2, C("LMX", { from = "Grubb", seq = 1 }, Ctx({ sender = "Grubb", senderIsAuthority = true, senderIsLeader = true }))) == "unknown")
+local shared = {}
+check("replay dropped", C("LMW", { from = "Jorn", seq = 9 }, Ctx({ sender = "Jorn", senderIsAuthority = true, seqs = shared }))
+  and select(2, C("LMW", { from = "Jorn", seq = 9 }, Ctx({ sender = "Jorn", senderIsAuthority = true, seqs = shared }))) == "replay")
+check("rejected message does not use up its seq", not C("LMW", { from = "Jorn", seq = 10 }, Ctx({ sender = "Jorn", seqs = shared }))
+  and C("LMW", { from = "Jorn", seq = 10 }, Ctx({ sender = "Jorn", senderIsAuthority = true, seqs = shared })))
+
+-- Raider messages (equipped item): any raid member, only for the active entry
+local R = LL.CheckRaiderMessage
+check("raider for active entry ok", R({ entryId = "e1" }, { sender = "Mira", inRaid = true, activeEntryId = "e1" }))
+check("raider secret sender dropped", select(2, R({ entryId = "e1" }, { sender = nil, inRaid = true, activeEntryId = "e1" })) == "unverified")
+check("outsider dropped", select(2, R({ entryId = "e1" }, { sender = "Bob", inRaid = false, activeEntryId = "e1" })) == "not_raider")
+check("other entry dropped", select(2, R({ entryId = "e0" }, { sender = "Mira", inRaid = true, activeEntryId = "e1" })) == "inactive"
+  and select(2, R({ entryId = "e1" }, { sender = "Mira", inRaid = true })) == "inactive")
 
 -- Prune
 local list = {}
@@ -183,6 +257,40 @@ LL.StartRoll(x, 1500, 20)
 LL.Award(x, "M", "disenchant", 1505, { keep = true })
 check("disenchant by master closes entry", x.state == "delivered" and x.rollEndsAt == nil)
 check("no roll on delivered", select(2, LL.StartRoll(x, 1510, 20)) == "delivered")
+
+-- Open roll (no countdown) and countdown helpers.
+do
+  local o = { id = "o", state = "open", rolls = {}, awards = {}, deliveries = {} }
+  check("open roll starts", LL.StartRoll(o, 5000, 0) and o.state == "rolling" and o.rollEndsAt == nil)
+  check("open roll takes rolls much later", LL.AddRoll(o, "A", 50, 1, 100, 9000, {}))
+  check("open roll finishes on demand", LL.FinishRoll(o).kind == "winner" and o.state == "confirm")
+  local c = { id = "c", state = "open", rolls = {}, awards = {}, deliveries = {} }
+  LL.StartRoll(c, 5000, 30)
+  check("countdown roll has an end", c.rollEndsAt == 5030)
+
+  check("countdown default", LL.ClampCountdown(nil) == 20 and LL.ClampCountdown("x") == 20)
+  check("countdown clamped", LL.ClampCountdown(1) == 5 and LL.ClampCountdown(500) == 120
+    and LL.ClampCountdown(45) == 45 and LL.ClampCountdown(12.6) == 13)
+
+  local done = {}
+  check("no tick early", LL.CountdownTick(20, 15, done) == nil)
+  check("tick at 10", LL.CountdownTick(20, 10, done) == 10)
+  done[10] = true
+  check("tick 10 only once", LL.CountdownTick(20, 9, done) == nil)
+  check("tick at 5", LL.CountdownTick(20, 4.5, done) == 5)
+  done[5] = true
+  check("no tick after 5", LL.CountdownTick(20, 1, done) == nil)
+  check("no tick at zero", LL.CountdownTick(20, 0, {}) == nil)
+  check("short countdown skips 10", LL.CountdownTick(8, 7.5, {}) == nil and LL.CountdownTick(8, 5, {}) == 5)
+  check("10 s countdown: no tick at start", LL.CountdownTick(10, 10, {}) == nil)
+
+  local seqs = {}
+  local ctx = { sender = "Mira", seqs = seqs, key = "mira", senderIsAuthority = false }
+  check("roll end needs the loot master",
+    select(2, LL.CheckAuthorityMessage("LME", { from = "Mira", seq = 1 }, ctx)) == "not_authority")
+  ctx.senderIsAuthority = true
+  check("roll end from the loot master", LL.CheckAuthorityMessage("LME", { from = "Mira", seq = 1 }, ctx))
+end
 
 print(string.format("\n%d failures", fails))
 if fails > 0 then

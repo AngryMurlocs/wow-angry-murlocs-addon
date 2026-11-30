@@ -21,9 +21,13 @@ GR.LootLogic = LL
 
 LL.ROLL_SECONDS = 20
 LL.ROLL_GRACE = 1        -- chat lag after the countdown hits zero
+LL.COUNTDOWN_MIN = 5
+LL.COUNTDOWN_MAX = 120
+LL.COUNTDOWN_TICKS = { 10, 5 }  -- seconds left announced in raid chat
 LL.ROLL_MIN = 1
 LL.ROLL_MAX = 100
-LL.TRADE_WINDOW = 7200   -- bound raid loot can be traded for two hours
+LL.TRADE_WINDOW = 14400  -- bound raid loot can be traded for four hours (estimate when
+                         -- the item tooltip cannot be read)
 LL.TRADE_WARN = 900      -- warn 15 minutes before that ends
 LL.MAX_EVENINGS = 20
 LL.BOSS_DEDUP_SEC = 600
@@ -158,13 +162,36 @@ end
 
 -- Rolls -------------------------------------------------------------------
 
--- eligible: list of names for a re-roll, nil = every raid member.
+-- Countdown length from the settings: whole seconds, COUNTDOWN_MIN..MAX.
+function LL.ClampCountdown(s)
+  s = tonumber(s)
+  if not s then return LL.ROLL_SECONDS end
+  s = math.floor(s + 0.5)
+  return math.max(LL.COUNTDOWN_MIN, math.min(LL.COUNTDOWN_MAX, s))
+end
+
+-- Which "seconds left" mark to announce now, if any: each tick once (done[tick]),
+-- only ticks shorter than the whole countdown, never at zero.
+function LL.CountdownTick(seconds, left, done)
+  if not left or left <= 0 then return nil end
+  for _, tick in ipairs(LL.COUNTDOWN_TICKS) do
+    if tick < (seconds or 0) and left <= tick and left > tick - 5 and not (done and done[tick]) then
+      return tick
+    end
+  end
+  return nil
+end
+
+-- seconds: countdown length; 0 = open roll that runs until the loot master
+-- ends it (rollEndsAt nil). eligible: names for a re-roll, nil = every raid member.
 function LL.StartRoll(e, now, seconds, eligible)
   if not e then return false, "no_entry" end
   if e.state == "delivered" then return false, "delivered" end
+  seconds = seconds or LL.ROLL_SECONDS
   e.round = (e.round or 0) + 1
   e.state = "rolling"
-  e.rollEndsAt = now + (seconds or LL.ROLL_SECONDS)
+  e.rollSeconds = seconds
+  e.rollEndsAt = seconds > 0 and (now + seconds) or nil
   e.eligible = eligible
   e.candidate = nil
   return true
@@ -184,7 +211,7 @@ function LL.AddRoll(e, player, roll, lo, hi, now, opts)
   opts = opts or {}
   local same = opts.same or DefaultSame
   if not e or e.state ~= "rolling" then return false, "not_rolling" end
-  if now > (e.rollEndsAt or 0) + LL.ROLL_GRACE then return false, "late" end
+  if e.rollEndsAt and now > e.rollEndsAt + LL.ROLL_GRACE then return false, "late" end
   if lo ~= LL.ROLL_MIN or hi ~= LL.ROLL_MAX then return false, "range" end
   roll = tonumber(roll)
   if not roll or roll < lo or roll > hi or math.floor(roll) ~= roll then return false, "range" end
@@ -293,6 +320,17 @@ function LL.Deliver(e, to, via, now)
   return d
 end
 
+-- Entries awarded to name and not yet handed over, oldest first.
+function LL.OwedTo(ev, name, same)
+  same = same or DefaultSame
+  local out = {}
+  for _, e in ipairs(ev and ev.entries or {}) do
+    local w = e.state == "awarded" and LL.LastAward(e)
+    if w and same(w.winner, name) then out[#out + 1] = e end
+  end
+  return out
+end
+
 -- A completed trade: partner received itemIds from the loot master.
 -- Each item settles at most one entry (oldest first):
 --   awarded to partner          -> D trade                ("delivered")
@@ -334,13 +372,21 @@ function LL.MatchTrade(ev, partner, itemIds, now, same)
   return results
 end
 
--- Undelivered entries whose two-hour trade window ends within TRADE_WARN.
+-- Seconds left to trade e: from the item tooltip when known, else estimated
+-- from the drop time.
+function LL.TradeTimeLeft(e, now, fromTooltip)
+  if type(fromTooltip) == "number" then return fromTooltip end
+  return (e and e.droppedAt or 0) + LL.TRADE_WINDOW - now
+end
+
+-- Undelivered entries whose trade window ends within TRADE_WARN.
+-- leftFn(e) may return the seconds left read from the item tooltip.
 -- Each entry is returned once (e.tradeWarned is set).
-function LL.TradeWarnings(ev, now)
+function LL.TradeWarnings(ev, now, leftFn)
   local out = {}
   for _, e in ipairs(ev and ev.entries or {}) do
     if e.state ~= "delivered" and not e.tradeWarned then
-      local left = (e.droppedAt or 0) + LL.TRADE_WINDOW - now
+      local left = LL.TradeTimeLeft(e, now, leftFn and leftFn(e))
       if left <= LL.TRADE_WARN and left > 0 then
         e.tradeWarned = true
         out[#out + 1] = { entry = e, left = left }
@@ -350,48 +396,122 @@ function LL.TradeWarnings(ev, now)
   return out
 end
 
--- Officer-note gate ---------------------------------------------------------
--- Officers mark who may run loot by putting [AM:RL] anywhere in the guild
--- officer note (any case). The gate is active only when at least one member
--- carries the tag; until then the raid leader alone decides, as before.
+-- Tooltip line of a tradeable bound item, e.g. "... for the next 1 hour 55 min."
+-- fmt: the client's BIND_TRADE_TIME_REMAINING. Returns seconds or nil.
+local UNIT_SECONDS = { h = 3600, st = 3600, m = 60, s = 1 }
 
-LL.RL_TAG = "[am:rl]"
-
-function LL.HasRLTag(note)
-  if type(note) ~= "string" or note == "" then return false end
-  return note:lower():find(LL.RL_TAG, 1, true) ~= nil
+function LL.ParseTradeTimeLeft(line, fmt)
+  if type(line) ~= "string" or type(fmt) ~= "string" then return nil end
+  local s, e = fmt:find("%s", 1, true)
+  if not s then return nil end
+  local function Esc(x) return (x:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")) end
+  local pattern = "^" .. Esc(fmt:sub(1, s - 1)) .. "(.-)" .. Esc(fmt:sub(e + 1)) .. "$"
+  local text = line:match(pattern)
+  if not text then return nil end
+  local total, found = 0, false
+  for n, unit in text:gmatch("(%d+)%s*([^%d%s]*)") do
+    unit = unit:lower()
+    local mult = UNIT_SECONDS[unit:sub(1, 2)] or UNIT_SECONDS[unit:sub(1, 1)]
+    if unit:sub(1, 1) == "s" and unit:sub(1, 2) ~= "st" then mult = 1 end
+    if not mult then return nil end
+    total = total + tonumber(n) * mult
+    found = true
+  end
+  return found and total or nil
 end
 
--- o: { hasTag, anyTag, canViewNotes, isLeader, isAppointed }
--- Returns allowed, reason:
---   "role"         not raid leader / appointed loot master
---   "unverifiable" this client cannot read officer notes: allowed as before
---   "open"         no tag anywhere in the guild: allowed as before
---   "tagged"       gate active and the player carries the tag
---   "untagged"     gate active and the player has no tag
-function LL.GateDecision(o)
+-- Authority ----------------------------------------------------------------
+-- Every client decides this from its own game state: the raid leader, or the
+-- loot master the raid leader appointed (LMA, accepted only from the current
+-- leader). With master loot as the loot method the game's master looter counts too.
+
+-- o: { name, leader, designated = name | "" | nil, masterLooter, same }
+function LL.IsAuthority(o)
   o = o or {}
-  if not (o.isLeader or o.isAppointed) then return false, "role" end
-  if not o.canViewNotes then return true, "unverifiable" end
-  if not o.anyTag then return true, "open" end
-  if o.hasTag then return true, "tagged" end
-  return false, "untagged"
+  local same = o.same or DefaultSame
+  local name = o.name
+  if type(name) ~= "string" or name == "" then return false end
+  if o.masterLooter and same(name, o.masterLooter) then return true end
+  if type(o.designated) == "string" and o.designated ~= "" then
+    return same(name, o.designated)
+  end
+  return o.leader ~= nil and same(name, o.leader)
 end
 
--- Leader appoints someone: only a tagged member while the gate is readable and active.
--- o: { targetHasTag, anyTag, canViewNotes }
-function LL.CanAppoint(o)
+-- Only the authority opens the loot master window, and only in a raid.
+-- Everyone else still gets the roll popup.
+-- o: { inRaid, isAuthority }
+function LL.CanOpenWindow(o)
   o = o or {}
-  if not o.canViewNotes or not o.anyTag then return true end
-  return o.targetHasTag and true or false
+  return (o.inRaid and o.isAuthority) and true or false
 end
 
--- Officer clients check senders of loot master messages. Warn only; never block,
--- because members who cannot read notes cannot check this anyway.
--- o: { hasTag, anyTag, canViewNotes }
-function LL.SenderWarning(o)
-  o = o or {}
-  return (o.canViewNotes and o.anyTag and not o.hasTag) and true or false
+-- Message checks ------------------------------------------------------------
+-- Each client checks every loot message against its own game state and drops
+-- what does not fit. Names that are secret values arrive as nil (U.Plain) and
+-- count as unverified.
+
+LL.SEQ_WINDOW = 16       -- slightly late sequence numbers still count, once
+LL.AUTHORITY_TAGS = { LMA = "leader", LMS = "authority", LME = "authority", LMW = "authority" }
+
+-- Next own sequence number: rises from the stored one (SavedVariables) and
+-- never falls below the wall clock, so it keeps rising even if the store is lost.
+function LL.NextSeq(stored, now)
+  local n = (tonumber(stored) or 0) + 1
+  now = tonumber(now) or 0
+  if now > n then n = now end
+  return n
+end
+
+-- seqs: { [senderKey] = { max, seen = { [seq] = true } } }.
+-- Accepts a sequence number once; drops duplicates and ones far behind the newest.
+function LL.AcceptSeq(seqs, key, seq)
+  if type(seqs) ~= "table" or key == nil or type(seq) ~= "number" then return false end
+  local st = seqs[key]
+  if not st then
+    st = { max = 0, seen = {} }
+    seqs[key] = st
+  end
+  if st.seen[seq] or seq <= st.max - LL.SEQ_WINDOW then return false end
+  st.seen[seq] = true
+  if seq > st.max then
+    st.max = seq
+    for k in pairs(st.seen) do
+      if k <= seq - LL.SEQ_WINDOW then st.seen[k] = nil end
+    end
+  end
+  return true
+end
+
+-- tag: LMA / LMS / LME / LMW; data: decoded message with `from` and `seq`.
+-- ctx: { sender (plain name or nil), same, senderIsLeader, senderIsAuthority, seqs, key }
+-- Returns true, or false + reason: unknown, unverified, spoofed, not_leader,
+-- not_authority, replay. The sequence number is used up only when all else fits.
+function LL.CheckAuthorityMessage(tag, data, ctx)
+  ctx = ctx or {}
+  local need = LL.AUTHORITY_TAGS[tag]
+  if not need or type(data) ~= "table" then return false, "unknown" end
+  local sender = ctx.sender
+  if type(sender) ~= "string" or sender == "" or ctx.key == nil then return false, "unverified" end
+  local same = ctx.same or DefaultSame
+  if not same(data.from, sender) then return false, "spoofed" end
+  if need == "leader" and not ctx.senderIsLeader then return false, "not_leader" end
+  if need == "authority" and not ctx.senderIsAuthority then return false, "not_authority" end
+  if not LL.AcceptSeq(ctx.seqs, ctx.key, data.seq) then return false, "replay" end
+  return true
+end
+
+-- Equipped-item reply from a raider: any raid member, only for the entry that
+-- is rolling right now.
+-- ctx: { sender (plain name or nil), inRaid, activeEntryId }
+function LL.CheckRaiderMessage(data, ctx)
+  ctx = ctx or {}
+  if type(ctx.sender) ~= "string" or ctx.sender == "" then return false, "unverified" end
+  if not ctx.inRaid then return false, "not_raider" end
+  if type(data) ~= "table" or not ctx.activeEntryId or data.entryId ~= ctx.activeEntryId then
+    return false, "inactive"
+  end
+  return true
 end
 
 -- Keeps the newest `max` evenings (list is oldest first).
