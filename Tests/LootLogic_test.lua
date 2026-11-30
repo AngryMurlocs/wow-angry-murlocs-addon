@@ -171,6 +171,19 @@ check("sender warning only for officers with active gate", LL.SenderWarning({ ca
   and not LL.SenderWarning({ canViewNotes = false, anyTag = true })
   and not LL.SenderWarning({ canViewNotes = true, anyTag = false }))
 
+-- Window access
+local W = LL.CanOpenWindow
+check("a) tagged player opens outside a raid", W({ canViewNotes = true, anyTag = true, hasTag = true }))
+check("a) tagged non-leader opens in a raid", W({ canViewNotes = true, anyTag = true, hasTag = true, inRaid = true }))
+check("gate active, untagged leader denied", not W({ canViewNotes = true, anyTag = true, isLeader = true, inRaid = true }))
+check("b) nobody tagged, leader in raid", W({ canViewNotes = true, anyTag = false, isLeader = true, inRaid = true }))
+check("b) nobody tagged, appointed in raid", W({ canViewNotes = true, isAppointed = true, inRaid = true }))
+check("b) nobody tagged, leader outside raid denied", not W({ canViewNotes = true, isLeader = true, inRaid = false }))
+check("b) nobody tagged, raider denied", not W({ canViewNotes = true, inRaid = true }))
+check("c) notes unreadable, leader in raid", W({ canViewNotes = false, anyTag = false, isLeader = true, inRaid = true }))
+check("c) notes unreadable, raider denied", not W({ canViewNotes = false, inRaid = true, hasTag = true }))
+check("c) notes unreadable, outside raid denied", not W({ canViewNotes = false, isLeader = true }))
+
 -- Prune
 local list = {}
 for i = 1, 25 do list[i] = { id = i } end

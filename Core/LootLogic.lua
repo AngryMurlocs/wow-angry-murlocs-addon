@@ -394,6 +394,19 @@ function LL.SenderWarning(o)
   return (o.canViewNotes and o.anyTag and not o.hasTag) and true or false
 end
 
+-- Who may open the loot master window (the raider roll popup is not affected).
+-- o: { hasTag, anyTag, canViewNotes, isLeader, isAppointed, inRaid }
+--   a) notes readable, gate active, player tagged: any time, also outside a raid
+--   b) notes readable, nobody tagged: raid leader / appointed loot master in a raid
+--   c) notes unreadable: raid leader / appointed loot master in a raid
+function LL.CanOpenWindow(o)
+  o = o or {}
+  if o.canViewNotes and o.anyTag then
+    return o.hasTag and true or false
+  end
+  return (o.inRaid and (o.isLeader or o.isAppointed)) and true or false
+end
+
 -- Keeps the newest `max` evenings (list is oldest first).
 function LL.PruneEvenings(list, max)
   max = max or LL.MAX_EVENINGS
