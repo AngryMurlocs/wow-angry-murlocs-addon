@@ -92,8 +92,11 @@ Vorbereitung: zwei Gildenmitglieder A/B, gleicher bekannter Wanted-Eintrag, Kart
 
 Nur im Spiel prüfbar. Build, Instanz und Ergebnis notieren.
 
-- [ ] **Zugang zum Beutefenster:** Ohne `[AM:RL]` (während jemand in der Gilde sie trägt) öffnet `/am loot` nicht, stattdessen „Das Loot-Fenster ist nur für Raidleitung und Plündermeister.“ Mit Markierung öffnet es auch außerhalb des Raids. Niemand markiert: nur Raidleitung/Plündermeister im Raid. Rang ohne „Offiziersnotiz ansehen“: nur Raidleitung/Plündermeister im Raid. Raider ohne Zugang bekommen weiterhin das Würfelfenster.
-- [ ] Fenster offen, dann Markierung entfernen (Gildenliste aktualisiert) oder Raidleitung abgeben: Fenster schließt sich mit derselben Zeile.
+- [ ] **Zugang zum Beutefenster:** Nur Raidleitung (bzw. bestimmter Plündermeister) im Raid öffnet `/am loot`. Alle anderen und jeder außerhalb des Raids bekommen „Das Loot-Fenster ist nur für Raidleitung und Plündermeister.“ Raider bekommen weiterhin das Würfelfenster.
+- [ ] Beuteart Plündermeister: Der Plündermeister des Spiels darf das Fenster auch öffnen und würfeln lassen.
+- [ ] Fenster offen, dann Raidleitung abgeben oder jemand anderen bestimmen: Fenster schließt sich mit derselben Zeile.
+- [ ] **Absender-Prüfung:** Ein Raider ohne Rolle kann kein Würfelfenster und keine Zuweisung bei anderen auslösen (z. B. `/run` mit gefälschter Nachricht): nichts passiert. Nach `/reload` des Plündermeisters kommen seine Würfel-Starts weiter bei allen an.
+- [ ] Im Kampf (Namen evtl. „secret“): Kommen Würfel-Starts noch an? Wenn nicht, ist das gewollt (ungeprüfte Absender werden verworfen); Ergebnis notieren.
 - [ ] **Plündermeister-Beute erlaubt?** In einer Raid-Instanz Beuteart auf Plündermeister stellen. Klappt das in Forever? Liefert `IsMasterLooter()` true, zeigt `GetMasterLootCandidate` die Raidmitglieder, und kommt das Item mit „Jetzt geben“ / Bestätigen per `GiveMasterLoot` beim Gewinner an (Liste zeigt „Übergeben“)? Wenn nicht: Ergebnis notieren, dann läuft alles über Handel.
 - [ ] **Chat „secret“ im Kampf?** In einer Instanz im Bosskampf `/roll` würfeln lassen. Erscheint der Wurf in der Liste, oder kommt „Würfe sind hier im Kampf nicht lesbar“? Wenn secret: im Raid ansagen, dass erst nach dem Kampf gewürfelt wird.
 - [ ] **Chat senden in Instanzen:** Raidwarnung (Würfeln starten) und Raidchat (Gewinner, Übergabe) kommen in der Instanz an, auch kurz nach einem Bosskill. Wenn nicht, erscheinen die Texte nur lokal im eigenen Chat.
@@ -102,15 +105,13 @@ Nur im Spiel prüfbar. Build, Instanz und Ergebnis notieren.
 - [ ] Gleichstand: nur die Gleichen bekommen das Fenster erneut, Nachwürfe stehen in der Liste.
 - [ ] Würfe auf einem deutschen und einem englischen Client werden erkannt (`RANDOM_ROLL_RESULT`).
 - [ ] **Handelshelfer:** „Jetzt geben“ öffnet den Handel mit dem Gewinner und legt das Item in den ersten freien Platz. Der Handel wird nicht automatisch angenommen. Nach „Handel abgeschlossen“ steht der Eintrag auf „Übergeben“.
+- [ ] Gewinner öffnet selbst den Handel mit dem Plündermeister: alle ihm zugewiesenen Items (auch mehrere) liegen sofort im Handel, angenommen wird nicht automatisch.
+- [ ] „Jetzt geben“, Gewinner weiter als ca. 11 m weg: kein Handel, stattdessen Flüstern „Komm bitte zu mir …“ und eine Zeile im eigenen Chat. Erneuter Klick innerhalb von 30 s flüstert nicht nochmal.
 - [ ] Handel ohne Knopf: Item aus der Liste an den Gewinner → „Übergeben“; an jemand anderen → Zuweisung „trade“ an diese Person.
-- [ ] Warnung erscheint etwa 15 Minuten vor Ende der zwei Stunden Handelszeit.
+- [ ] Handelszeit: Tooltip eines frisch erbeuteten Items zeigt in Forever vier Stunden? Die Zeit im Fenster („Noch etwa … Minuten handelbar“) passt zum Tooltip (deutscher und englischer Client). Warnung etwa 15 Minuten vor Ende.
 - [ ] Bosskill (`ENCOUNTER_END`) erscheint im Export als B-Zeile; Items danach tragen die Encounter-ID.
 - [ ] Raidleitung bestimmt über „Plündermeister…“ jemand anderen: alle Clients zeigen den neuen Namen; ein später beigetretener Raider erfährt ihn auch.
 - [ ] `/reload` mitten im Abend: Liste und Zustände bleiben; „String erstellen“ liefert denselben Inhalt. Der String lässt sich auf murlocs.eu einfügen.
-- [ ] **Offiziersnotiz `[AM:RL]`:** Offizier schreibt `[AM:RL]` (auch klein) in die Offiziersnotiz eines Spielers, Rest der Notiz bleibt. Raidleitung ohne Markierung (Rang mit „Offiziersnotiz ansehen“): „Abend starten“, „Würfeln starten“, „Plündermeister…“ gesperrt, Hinweis unten im Fenster. Mit Markierung: alles frei. Bestimmen eines Spielers ohne Markierung wird abgelehnt.
-- [ ] Raidleitung, deren Rang keine Offiziersnotizen lesen kann: alles wie vorher, Hinweis „Dein Rang kann keine Offiziersnotizen lesen …“.
-- [ ] Offizier im Raid, Plündermeister ohne Markierung: einmal die Warnung „X ist kein eingetragener Plündermeister.“, Würfelfenster kommt trotzdem. Normales Mitglied: keine Warnung.
-- [ ] Niemand in der Gilde hat `[AM:RL]`: Raidleitung entscheidet wie vorher. Neue Markierung wirkt nach Aktualisierung der Gildenliste (Fenster neu öffnen).
 - [ ] Namen im String: Format der Charakternamen (mit Leerzeichen / Bindestrich, ohne Realm) passt zu den Namen auf murlocs.eu.
 
 ## 13. UI-Redesign — Sichtprüfung (nur Client; Lua-Smoke deckt Layout nicht ab)

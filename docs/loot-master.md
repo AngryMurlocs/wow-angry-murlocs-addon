@@ -1,33 +1,37 @@
 # Plündermeister: wer darf die Beute verteilen?
 
-Ohne weitere Einstellung ist die Raidleitung der Plündermeister. Sie kann im Beutefenster (`/am loot`) mit „Plündermeister…“ jemand anderen aus dem Raid bestimmen.
+Jeder Client entscheidet das selbst aus dem eigenen Raid, ohne Einstellung und ohne Gildenrang:
 
-## Offiziersnotiz-Markierung `[AM:RL]`
+- **Raidleitung** ist ohne weitere Einstellung der Plündermeister.
+- Die Raidleitung kann im Beutefenster (`/am loot`) mit „Plündermeister…“ jemand anderen aus dem Raid bestimmen. Dann ist **nur dieser Spieler** Plündermeister, bis die Raidleitung wechselt oder sie wieder sich selbst bestimmt. Die Bestimmung zählt nur, wenn sie von der aktuellen Raidleitung kommt.
+- Ist die Beuteart **Plündermeister** (Spieleinstellung), zählt der Plündermeister des Spiels zusätzlich.
 
-Die Gilde kann festlegen, wer überhaupt Plündermeister sein darf:
-
-1. Ein Offizier öffnet die Gildenliste und schreibt `[AM:RL]` irgendwo in die **Offiziersnotiz** der erlaubten Spieler, z. B. `Tank, [AM:RL]`. Groß- und Kleinschreibung ist egal, der Rest der Notiz bleibt, wie er ist.
-2. Sobald mindestens ein Gildenmitglied die Markierung trägt, gilt die Regel:
-   - „Abend starten“, „Würfeln starten“, „Plündermeister…“ und alles, was ein Plündermeister tut, geht nur, wenn man Raidleitung (bzw. bestimmter Plündermeister) ist **und** die Markierung trägt.
-   - Die Raidleitung kann nur jemanden mit Markierung zum Plündermeister bestimmen.
-3. Trägt niemand in der Gilde die Markierung, bleibt alles wie vorher: Die Raidleitung entscheidet allein.
-
-## Rang braucht „Offiziersnotiz ansehen“
-
-Das Addon liest die Markierung aus der Gildenliste. Das geht nur, wenn der Rang das Recht **„Offiziersnotiz ansehen“** hat (Gildenverwaltung → Ränge).
-
-- **Die Raidleitung bzw. der Plündermeister** sollte dieses Recht haben. Ohne das Recht kann das Addon die Regel nicht prüfen. Es verhält sich dann wie vorher und zeigt im Beutefenster den Hinweis „Dein Rang kann keine Offiziersnotizen lesen; die Plündermeister-Markierung lässt sich nicht prüfen.“
-- **Offiziere** (alle, die Notizen lesen können) sehen eine Warnung im eigenen Chat, wenn jemand ohne Markierung als Plündermeister auftritt, z. B. „X ist kein eingetragener Plündermeister.“ Die Würfe laufen trotzdem weiter, denn normale Mitglieder können die Markierung nicht prüfen.
-- **Normale Mitglieder** ohne das Recht verhalten sich wie vorher und folgen der Raidleitung des Spiels.
+Eine Markierung in der Offiziersnotiz gibt es nicht mehr: Normale Ränge können Offiziersnotizen nicht lesen, auch die eigene nicht.
 
 ## Wer das Beutefenster öffnen darf
 
-`/am loot` öffnet das Fenster nur für Berechtigte. Alle anderen bekommen stattdessen die Zeile „Das Loot-Fenster ist nur für Raidleitung und Plündermeister.“ Das Würfelfenster bekommt trotzdem jeder im Raid, wenn gewürfelt wird.
+`/am loot` öffnet das Fenster nur für den Plündermeister (siehe oben) und nur im Raid. Alle anderen bekommen stattdessen die Zeile „Das Loot-Fenster ist nur für Raidleitung und Plündermeister.“ Das Würfelfenster bekommt trotzdem jeder im Raid, wenn gewürfelt wird.
 
-- Wer `[AM:RL]` trägt (und die Notiz lesen kann), darf das Fenster immer öffnen, auch außerhalb eines Raids, z. B. um den String zu erstellen oder frühere Abende anzusehen.
-- Trägt niemand in der Gilde die Markierung: nur Raidleitung bzw. bestimmter Plündermeister, und nur im Raid.
-- Kann der eigene Rang keine Offiziersnotizen lesen: ebenfalls nur Raidleitung bzw. bestimmter Plündermeister im Raid.
+Verliert man die Rolle, während das Fenster offen ist (Raidleitung abgegeben, jemand anderen bestimmt, Raid verlassen), schließt es sich.
 
-Verliert man die Berechtigung, während das Fenster offen ist (Markierung entfernt, nicht mehr Raidleitung oder Plündermeister), schließt es sich.
+## Jede Nachricht wird geprüft
 
-Die Gildenliste wird beim Login und beim Öffnen des Beutefensters neu angefragt. Eine neue Markierung wirkt, sobald das Spiel die Gildenliste aktualisiert hat.
+Würfel-Start, Zuweisung und Plündermeister-Bestimmung laufen als Addon-Nachricht über den Raid. Jeder Client prüft jede dieser Nachrichten gegen den eigenen Raid und verwirft sie, wenn etwas nicht passt:
+
+- Der Absender muss gerade Plündermeister sein (Bestimmung: gerade Raidleitung). Der Absender kommt vom Spiel und lässt sich nicht fälschen.
+- Der Name in der Nachricht muss der Absender sein.
+- Jede Nachricht trägt eine Nummer, die beim Absender nur steigt und `/reload` übersteht (gespeichert in den SavedVariables). Eine schon gesehene oder deutlich ältere Nummer wird verworfen, damit sich alte Nachrichten nicht wiederholen lassen.
+- Unbekannte Nachrichtentypen, zu lange Felder oder Nachrichten, Steuerzeichen und `|`-Escapes werden verworfen.
+- Ist der Absendername im Kampf „secret“ (Forever), lässt er sich nicht prüfen. Die Nachricht wird verworfen.
+
+Das getragene Item, das ein Raider beim Würfeln mitschickt, kommt von jedem Raidmitglied an, zählt aber nur für das Item, um das gerade gewürfelt wird.
+
+## Übergabe
+
+- **„Jetzt geben“** gibt das Item per Plündermeister-Beute oder öffnet den Handel und legt das Item hinein. Ist der Gewinner zu weit weg zum Handeln, flüstert das Addon ihn stattdessen an, herzukommen (höchstens alle 30 Sekunden).
+- **Öffnet der Gewinner selbst den Handel** mit dem Plündermeister, legt das Addon alle Items hinein, die ihm zugewiesen sind und noch übergeben werden müssen.
+- Angenommen wird ein Handel nie automatisch.
+
+## Handelszeit
+
+Gebundene Raidbeute lässt sich in Forever vier Stunden lang mit den anderen Berechtigten handeln. Das Addon liest die restliche Zeit aus dem Tooltip des Items in der Tasche (Zeile „… für die nächsten …“). Liegt das Item nicht in der Tasche oder ist der Tooltip nicht lesbar, schätzt es vier Stunden ab dem Drop. Etwa 15 Minuten vor Ende kommt eine Warnung.

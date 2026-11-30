@@ -7,7 +7,7 @@
 - Awards are announced in raid chat; the window helps hand items over by master loot or trade and also notices trades made by hand
 - Warning before the trade time of an item runs out (read from the item, up to four hours)
 - "Create string" copies the evening's loot for murlocs.eu
-- Only the raid lead and the loot master can open the loot window; everyone in the raid still gets the roll popup
+- Only the raid lead or the loot master they name (or the master looter) can run loot and open the loot window; everyone in the raid still gets the roll popup
 - When a winner opens a trade with the loot master, the items they won are put in automatically (you still accept yourself)
 - "Give now" whispers the winner to come closer when they are too far away to trade
 
