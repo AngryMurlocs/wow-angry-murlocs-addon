@@ -38,6 +38,7 @@ Modules\WantedSync.lua
 Modules\WantedPanel.lua
 Modules\LevelUp.lua
 Modules\NerglishEvents.lua
+Modules\LootMaster.lua
 Modules\UI.lua
 Modules\ProfRecipePanel.lua
 Modules\MinimapButton.lua

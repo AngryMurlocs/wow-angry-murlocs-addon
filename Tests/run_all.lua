@@ -51,6 +51,7 @@ local tests = {
   "Tests/ToastDodge_test.lua",
   "Tests/LootLogic_test.lua",
   "Tests/LootExport_test.lua",
+  "Tests/LootMaster_sim_test.lua",
 }
 
 local failed = {}

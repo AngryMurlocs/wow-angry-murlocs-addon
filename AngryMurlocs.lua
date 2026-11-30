@@ -108,6 +108,9 @@ local defaults = {
   diag = {
     enabled = false,
   },
+  loot = {
+    minQuality = 3, -- rare and better from the loot window / own loot
+  },
   -- One-shot migration flags (nil = not yet run). Never re-overwrite user prefs after set.
   migrations = {
     pinSizeV18 = nil,
@@ -451,6 +454,13 @@ SlashCmdList["ANGRYMURLOCS"] = function(msg)
     if ui and ui.RunGuildDataSync then
       ui:RunGuildDataSync()
     end
+    return
+  end
+
+  local lootArg = msg:match("^[Ll][Oo][Oo][Tt]%s*(.*)$")
+  if lootArg then
+    local loot = GR:GetModule("LootMaster")
+    if loot and loot.Slash then loot:Slash(lootArg) end
     return
   end
 
