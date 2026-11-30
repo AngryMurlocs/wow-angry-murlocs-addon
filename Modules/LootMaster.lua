@@ -610,6 +610,28 @@ local function OnLootSlotCleared(slot)
   end
 end
 
+-- Trade distance (index 2). Unknown counts as in range: the game then says why.
+local function InTradeRange(unit)
+  if type(CheckInteractDistance) ~= "function" then return true end
+  local ok, inRange = pcall(CheckInteractDistance, unit, 2)
+  if not ok then return true end
+  return U.Plain(inRange) and true or false
+end
+
+-- Winner too far away for a trade: whisper them, at most every WHISPER_GAP seconds each.
+local WHISPER_GAP = 30
+local whispered = {}      -- CharIdentity -> last whisper time
+
+local function WhisperToTrade(r, e)
+  local now = Now()
+  if whispered[r.id] and now - whispered[r.id] < WHISPER_GAP then return end
+  whispered[r.id] = now
+  local msg = string.format(U.L("LOOT_WHISPER_COME_TRADE"), ItemLabel(e))
+  local sent = C_ChatInfo and C_ChatInfo.SendChatMessage
+    and pcall(C_ChatInfo.SendChatMessage, msg, "WHISPER", nil, r.full or r.name)
+  U.Print(string.format(U.L(sent and "LOOT_WHISPERED" or "LOOT_TOO_FAR"), r.name))
+end
+
 -- "Give now": open the trade; TRADE_SHOW puts the owed items into free slots.
 -- The trade is never accepted automatically.
 function LM:GiveNow(e)
@@ -619,6 +641,10 @@ function LM:GiveNow(e)
   local r = FindRaider(w.winner)
   if not r then
     U.Print(string.format(U.L("LOOT_NOT_IN_RAID"), w.winner))
+    return
+  end
+  if not InTradeRange(r.unit) then
+    WhisperToTrade(r, e)
     return
   end
   InitiateTrade(r.unit)

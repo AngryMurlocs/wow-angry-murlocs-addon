@@ -71,8 +71,8 @@ for _, r in ipairs(ROSTER) do
   local c = sim:AddClient(r[1], { env = x.env, extraFiles = { "Modules/LootMaster.lua" } })
   c.chat, c.trade = x.chat, x.trade
   c.x = x
-  c.env.C_ChatInfo.SendChatMessage = function(msg, channel)
-    c.chat[#c.chat + 1] = channel .. ":" .. msg
+  c.env.C_ChatInfo.SendChatMessage = function(msg, channel, _, target)
+    c.chat[#c.chat + 1] = channel .. ":" .. msg .. (target and ("@" .. target) or "")
   end
   c.LM = c.GR:GetModule("LootMaster")
   clients[r[1]] = c
@@ -284,6 +284,27 @@ do
   grubb.env.UnitName = function(unit) if unit == "NPC" then return "Mira" end end
   grubb.LM._test.OnTradeShow()
   check("nothing put in for a player owed nothing", #picked == 0)
+
+  -- "Give now" while the winner is out of trade range: whisper, rate-limited.
+  local trades = 0
+  grubb.env.InitiateTrade = function() trades = trades + 1 end
+  grubb.env.CheckInteractDistance = function() return false end
+  local function Whispers()
+    local n = 0
+    for _, m in ipairs(grubb.chat) do if m:find("^WHISPER:") then n = n + 1 end end
+    return n
+  end
+  grubb.LM:GiveNow(e3)
+  check("out of range: winner whispered instead of a trade", Whispers() == 1 and trades == 0
+    and grubb.chat[#grubb.chat]:find("Handschuhe", 1, true) ~= nil, grubb.chat[#grubb.chat])
+  grubb.LM:GiveNow(e3)
+  check("whisper is rate-limited", Whispers() == 1)
+  sim:Run(31)
+  grubb.LM:GiveNow(e3)
+  check("whisper again after the pause", Whispers() == 2)
+  grubb.env.CheckInteractDistance = function() return true end
+  grubb.LM:GiveNow(e3)
+  check("in range: trade opens", trades == 1)
 end
 
 -- Own sequence number survives /reload and keeps rising.

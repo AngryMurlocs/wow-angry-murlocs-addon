@@ -478,6 +478,9 @@ L["LOOT_CHAT_MANUAL"] = "%s is assigned to %s."
 L["LOOT_CHAT_DISENCHANT"] = "%s will be disenchanted."
 L["LOOT_CHAT_BANK"] = "%s goes to the guild bank."
 L["LOOT_CHAT_DELIVERED"] = "%s handed over to %s."
+L["LOOT_WHISPER_COME_TRADE"] = "Please come to me so I can trade you %s."
+L["LOOT_WHISPERED"] = "%s is too far away to trade; whispered them to come over."
+L["LOOT_TOO_FAR"] = "%s is too far away to trade."
 L["LOOT_WINDOW_NO_ACCESS"] = "The loot window is only for the raid lead and the loot master."
 
 -- Frozen English copy for U.L fallback (deDE mutates AngryMurlocsLocale in place).

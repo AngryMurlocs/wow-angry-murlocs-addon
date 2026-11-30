@@ -9,6 +9,7 @@
 - "Create string" copies the evening's loot for murlocs.eu
 - Only the raid lead and the loot master can open the loot window; everyone in the raid still gets the roll popup
 - When a winner opens a trade with the loot master, the items they won are put in automatically (you still accept yourself)
+- "Give now" whispers the winner to come closer when they are too far away to trade
 
 ## 0.11.33
 
