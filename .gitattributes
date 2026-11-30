@@ -1,0 +1,3 @@
+# Loot export contract files must stay byte-identical with the website repo.
+Tests/fixtures/* -text
+docs/loot-export.md text eol=lf

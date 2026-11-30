@@ -226,6 +226,94 @@ function P.DecodeWS(rest)
   return nil, "bad_kind"
 end
 
+-- Loot master (RAID addon channel) ------------------------------------------
+--   LMA|master|t                                   raid leader names the loot master ("" = leader)
+--   LMS|entryId|itemId|endsAt|seconds|eligible     roll started (eligible: "," list on a re-roll)
+--   LMR|entryId|equippedItemId                     raider -> master: item worn in that slot (0 = none)
+--   LMW|entryId|winner|kind|roll                   item awarded (roll 0 = none)
+
+P.MAX_ENTRY = 80
+P.LOOT_TAGS = { LMA = true, LMS = true, LMR = true, LMW = true }
+
+local function EntryId(s)
+  if type(s) ~= "string" or s == "" or #s > P.MAX_ENTRY then return nil end
+  if s:find("[|%c]") then return nil end
+  return s
+end
+
+local LOOT_KINDS = { roll = true, manual = true, trade = true, disenchant = true, bank = true }
+
+function P.EncodeLMA(master, t)
+  return Finish(string.format("LMA|%s|%d", Clean(master, P.MAX_NAME), t or 0))
+end
+
+function P.DecodeLMA(rest)
+  local p = SplitKeepEmpty(rest)
+  if #p ~= 2 then return nil, "field_count" end
+  local r = { master = (p[1] == "" and "") or Name(p[1]), t = Int(p[2], 0, P.MAX_INT) }
+  if not r.master or not r.t then return nil, "invalid" end
+  return r
+end
+
+function P.EncodeLMS(entryId, itemId, endsAt, seconds, eligible)
+  local names = {}
+  for i, n in ipairs(eligible or {}) do
+    names[i] = Clean(n, P.MAX_NAME):gsub(",", "")
+  end
+  return Finish(string.format("LMS|%s|%d|%d|%d|%s",
+    Clean(entryId, P.MAX_ENTRY), itemId or 0, endsAt or 0, seconds or 0, table.concat(names, ",")))
+end
+
+function P.DecodeLMS(rest)
+  local p = SplitKeepEmpty(rest)
+  if #p ~= 5 then return nil, "field_count" end
+  local r = {
+    entryId = EntryId(p[1]),
+    itemId = Int(p[2], 1, P.MAX_INT),
+    endsAt = Int(p[3], 1, P.MAX_INT),
+    seconds = Int(p[4], 1, 600),
+  }
+  if not r.entryId or not r.itemId or not r.endsAt or not r.seconds then return nil, "invalid" end
+  if p[5] ~= "" then
+    r.eligible = {}
+    for n in p[5]:gmatch("[^,]+") do
+      if not Name(n) then return nil, "bad_name" end
+      r.eligible[#r.eligible + 1] = n
+    end
+  end
+  return r
+end
+
+function P.EncodeLMR(entryId, itemId)
+  return Finish(string.format("LMR|%s|%d", Clean(entryId, P.MAX_ENTRY), itemId or 0))
+end
+
+function P.DecodeLMR(rest)
+  local p = SplitKeepEmpty(rest)
+  if #p ~= 2 then return nil, "field_count" end
+  local r = { entryId = EntryId(p[1]), itemId = Int(p[2], 0, P.MAX_INT) }
+  if not r.entryId or not r.itemId then return nil, "invalid" end
+  return r
+end
+
+function P.EncodeLMW(entryId, winner, kind, roll)
+  return Finish(string.format("LMW|%s|%s|%s|%d",
+    Clean(entryId, P.MAX_ENTRY), Clean(winner, P.MAX_NAME), Clean(kind, 12), roll or 0))
+end
+
+function P.DecodeLMW(rest)
+  local p = SplitKeepEmpty(rest)
+  if #p ~= 4 then return nil, "field_count" end
+  local r = {
+    entryId = EntryId(p[1]),
+    winner = Name(p[2]),
+    kind = LOOT_KINDS[p[3]] and p[3] or nil,
+    roll = Int(p[4], 0, 100),
+  }
+  if not r.entryId or not r.winner or not r.kind or not r.roll then return nil, "invalid" end
+  return r
+end
+
 -- Responder policy -------------------------------------------------------
 -- Bounds how many sync requests one client answers: dedup per requester+cursor,
 -- a small pending cap, and cancellation once another member's WSH is seen.
