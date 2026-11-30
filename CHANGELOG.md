@@ -1,6 +1,6 @@
 # AngryMurlocs Changelog
 
-## Unreleased
+## 0.12.0
 
 - New loot master window (`/am loot`): start need rolls, see every roll live, confirm the winner or pick someone else, or assign, disenchant or send items to the guild bank
 - Raiders get a roll popup with the item and what they wear in that slot
