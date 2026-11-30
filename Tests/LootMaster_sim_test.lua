@@ -207,6 +207,12 @@ end
 GuildEnv(grubb, true)
 check("untagged leader is not loot master while a tag exists", not grubb.LM:IsMaster())
 check("untagged leader cannot start an evening", grubb.LM:StartEvening() == nil)
+local function LastPrint(c) return c.prints[#c.prints] or "" end
+check("untagged leader cannot open the window", grubb.LM:Toggle() == false
+  and LastPrint(grubb):find("only for the raid lead and the loot master", 1, true) ~= nil)
+check("raider without notes cannot open the window", mira.LM:Toggle() == false)
+GuildEnv(tok, true)
+check("tagged raider may open the window", tok.LM:Toggle() == true)
 NOTES.Grubb = "Raidlead [AM:RL] main"
 grubb.LM._test.RefreshGuildTags()
 check("tagged leader is loot master", grubb.LM:IsMaster())
@@ -224,6 +230,7 @@ end
 check("officer warned once about untagged sender", warns == 1, warns)
 GuildEnv(grubb, false)
 check("notes unreadable: leader decides as before", grubb.LM:IsMaster())
+check("notes unreadable: leader may open the window", grubb.LM:Toggle() == true)
 NOTES.Tok = ""
 GuildEnv(grubb, true)
 check("no tag in guild: leader decides as before", grubb.LM:IsMaster())

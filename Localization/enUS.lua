@@ -482,6 +482,7 @@ L["LOOT_GATE_NO_NOTES"] = "Your rank cannot read officer notes; the loot master 
 L["LOOT_GATE_UNTAGGED"] = "You are not a registered loot master. An officer has to put [AM:RL] in your officer note."
 L["LOOT_GATE_TARGET_UNTAGGED"] = "%s is not a registered loot master (no [AM:RL] in the officer note)."
 L["LOOT_GATE_SENDER_WARN"] = "%s is not a registered loot master."
+L["LOOT_WINDOW_NO_ACCESS"] = "The loot window is only for the raid lead and the loot master."
 
 -- Frozen English copy for U.L fallback (deDE mutates AngryMurlocsLocale in place).
 AngryMurlocsLocaleEN = {}

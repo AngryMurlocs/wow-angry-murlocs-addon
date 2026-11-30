@@ -245,6 +245,21 @@ function LM:IsMaster()
   return (Gate(isLeader, isAppointed))
 end
 
+-- Who may open the loot window (rules: LL.CanOpenWindow). Raiders without
+-- access still get the roll popup.
+local function CanOpenWindow()
+  local inRaid = IsInRaid and IsInRaid() and true or false
+  local isLeader, isAppointed = HasMasterRole()
+  return LL.CanOpenWindow({
+    hasTag = HasTag(MyName()),
+    anyTag = anyGuildTag,
+    canViewNotes = CanViewNotes(),
+    isLeader = isLeader,
+    isAppointed = isAppointed,
+    inRaid = inRaid,
+  })
+end
+
 -- Leader may appoint a loot master (gate applies to the leader too).
 local function MayAppoint()
   if not IsInRaid or not IsInRaid() or not IsLeader() then return false end
@@ -1218,6 +1233,12 @@ end
 
 Refresh = function()
   if not frame then return end
+  -- Lost access (tag removed, no longer leader / loot master): close.
+  if frame:IsShown() and not CanOpenWindow() then
+    frame:Hide()
+    U.Print(U.L("LOOT_WINDOW_NO_ACCESS"))
+    return
+  end
   local ev, editable = ShownEvening()
   local master = LM:IsMaster()
   local masterName = LM:MasterName()
@@ -1328,8 +1349,17 @@ Refresh = function()
 end
 
 function LM:Toggle()
-  local f = EnsureFrame()
-  if f:IsShown() then f:Hide() else f:Show() end
+  if frame and frame:IsShown() then
+    frame:Hide()
+    return false
+  end
+  if not CanOpenWindow() then
+    RequestGuildRoster()
+    U.Print(U.L("LOOT_WINDOW_NO_ACCESS"))
+    return false
+  end
+  EnsureFrame():Show()
+  return true
 end
 
 -- Events ------------------------------------------------------------------------
@@ -1341,7 +1371,10 @@ local HANDLERS = {
   CHAT_MSG_LOOT = OnChatLoot,
   CHAT_MSG_SYSTEM = OnSystemMessage,
   ENCOUNTER_END = OnEncounterEnd,
-  GROUP_ROSTER_UPDATE = OnRosterUpdate,
+  GROUP_ROSTER_UPDATE = function()
+    OnRosterUpdate()
+    RequestRefresh()
+  end,
   PARTY_LEADER_CHANGED = function() designated = nil RequestRefresh() end,
   INSPECT_READY = OnInspectReady,
   GUILD_ROSTER_UPDATE = function()

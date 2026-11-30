@@ -481,3 +481,4 @@ L["LOOT_GATE_NO_NOTES"] = "Dein Rang kann keine Offiziersnotizen lesen; die Plü
 L["LOOT_GATE_UNTAGGED"] = "Du bist kein eingetragener Plündermeister. Ein Offizier muss [AM:RL] in deine Offiziersnotiz schreiben."
 L["LOOT_GATE_TARGET_UNTAGGED"] = "%s ist kein eingetragener Plündermeister (kein [AM:RL] in der Offiziersnotiz)."
 L["LOOT_GATE_SENDER_WARN"] = "%s ist kein eingetragener Plündermeister."
+L["LOOT_WINDOW_NO_ACCESS"] = "Das Loot-Fenster ist nur für Raidleitung und Plündermeister."
