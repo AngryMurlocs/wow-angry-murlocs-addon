@@ -20,4 +20,14 @@ Das Addon liest die Markierung aus der Gildenliste. Das geht nur, wenn der Rang 
 - **Offiziere** (alle, die Notizen lesen können) sehen eine Warnung im eigenen Chat, wenn jemand ohne Markierung als Plündermeister auftritt, z. B. „X ist kein eingetragener Plündermeister.“ Die Würfe laufen trotzdem weiter, denn normale Mitglieder können die Markierung nicht prüfen.
 - **Normale Mitglieder** ohne das Recht verhalten sich wie vorher und folgen der Raidleitung des Spiels.
 
+## Wer das Beutefenster öffnen darf
+
+`/am loot` öffnet das Fenster nur für Berechtigte. Alle anderen bekommen stattdessen die Zeile „Das Loot-Fenster ist nur für Raidleitung und Plündermeister.“ Das Würfelfenster bekommt trotzdem jeder im Raid, wenn gewürfelt wird.
+
+- Wer `[AM:RL]` trägt (und die Notiz lesen kann), darf das Fenster immer öffnen, auch außerhalb eines Raids, z. B. um den String zu erstellen oder frühere Abende anzusehen.
+- Trägt niemand in der Gilde die Markierung: nur Raidleitung bzw. bestimmter Plündermeister, und nur im Raid.
+- Kann der eigene Rang keine Offiziersnotizen lesen: ebenfalls nur Raidleitung bzw. bestimmter Plündermeister im Raid.
+
+Verliert man die Berechtigung, während das Fenster offen ist (Markierung entfernt, nicht mehr Raidleitung oder Plündermeister), schließt es sich.
+
 Die Gildenliste wird beim Login und beim Öffnen des Beutefensters neu angefragt. Eine neue Markierung wirkt, sobald das Spiel die Gildenliste aktualisiert hat.

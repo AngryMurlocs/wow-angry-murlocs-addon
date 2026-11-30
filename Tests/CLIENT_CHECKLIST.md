@@ -92,6 +92,8 @@ Vorbereitung: zwei Gildenmitglieder A/B, gleicher bekannter Wanted-Eintrag, Kart
 
 Nur im Spiel prüfbar. Build, Instanz und Ergebnis notieren.
 
+- [ ] **Zugang zum Beutefenster:** Ohne `[AM:RL]` (während jemand in der Gilde sie trägt) öffnet `/am loot` nicht, stattdessen „Das Loot-Fenster ist nur für Raidleitung und Plündermeister.“ Mit Markierung öffnet es auch außerhalb des Raids. Niemand markiert: nur Raidleitung/Plündermeister im Raid. Rang ohne „Offiziersnotiz ansehen“: nur Raidleitung/Plündermeister im Raid. Raider ohne Zugang bekommen weiterhin das Würfelfenster.
+- [ ] Fenster offen, dann Markierung entfernen (Gildenliste aktualisiert) oder Raidleitung abgeben: Fenster schließt sich mit derselben Zeile.
 - [ ] **Plündermeister-Beute erlaubt?** In einer Raid-Instanz Beuteart auf Plündermeister stellen. Klappt das in Forever? Liefert `IsMasterLooter()` true, zeigt `GetMasterLootCandidate` die Raidmitglieder, und kommt das Item mit „Jetzt geben“ / Bestätigen per `GiveMasterLoot` beim Gewinner an (Liste zeigt „Übergeben“)? Wenn nicht: Ergebnis notieren, dann läuft alles über Handel.
 - [ ] **Chat „secret“ im Kampf?** In einer Instanz im Bosskampf `/roll` würfeln lassen. Erscheint der Wurf in der Liste, oder kommt „Würfe sind hier im Kampf nicht lesbar“? Wenn secret: im Raid ansagen, dass erst nach dem Kampf gewürfelt wird.
 - [ ] **Chat senden in Instanzen:** Raidwarnung (Würfeln starten) und Raidchat (Gewinner, Übergabe) kommen in der Instanz an, auch kurz nach einem Bosskill. Wenn nicht, erscheinen die Texte nur lokal im eigenen Chat.
