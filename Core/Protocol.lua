@@ -227,13 +227,18 @@ function P.DecodeWS(rest)
 end
 
 -- Loot master (RAID addon channel) ------------------------------------------
---   LMA|master|t                                   raid leader names the loot master ("" = leader)
---   LMS|entryId|itemId|endsAt|seconds|eligible     roll started (eligible: "," list on a re-roll)
---   LMR|entryId|equippedItemId                     raider -> master: item worn in that slot (0 = none)
---   LMW|entryId|winner|kind|roll                   item awarded (roll 0 = none)
+-- Authority messages carry the sender's own name (`from`, must equal the wire
+-- sender) and a sequence number that only rises per sender (replay guard).
+--   LMA|from|seq|master|t                                raid leader names the loot master ("" = leader)
+--   LMS|from|seq|entryId|itemId|endsAt|seconds|eligible  roll started (eligible: "," list on a re-roll)
+--   LMW|from|seq|entryId|winner|kind|roll                item awarded (roll 0 = none)
+-- From any raid member:
+--   LMR|entryId|equippedItemId                           item worn in that slot (0 = none)
 
 P.MAX_ENTRY = 80
+P.MAX_LOOT_MSG = 1024
 P.LOOT_TAGS = { LMA = true, LMS = true, LMR = true, LMW = true }
+P.LOOT_AUTHORITY_TAGS = { LMA = true, LMS = true, LMW = true }
 
 local function EntryId(s)
   if type(s) ~= "string" or s == "" or #s > P.MAX_ENTRY then return nil end
@@ -243,43 +248,64 @@ end
 
 local LOOT_KINDS = { roll = true, manual = true, trade = true, disenchant = true, bank = true }
 
-function P.EncodeLMA(master, t)
-  return Finish(string.format("LMA|%s|%d", Clean(master, P.MAX_NAME), t or 0))
+-- Whole reassembled loot message (fragments included) stays small.
+function P.CheckLootSize(msg)
+  return type(msg) == "string" and #msg <= P.MAX_LOOT_MSG
+end
+
+local function Head(from, seq)
+  return string.format("%s|%d", Clean(from, P.MAX_NAME), seq or 0)
+end
+
+-- Reads `from|seq|...`; returns from, seq, remaining fields (from index 3).
+local function ReadHead(p)
+  return Name(p[1]), Int(p[2], 1, P.MAX_INT)
+end
+
+function P.EncodeLMA(from, seq, master, t)
+  return Finish(string.format("LMA|%s|%s|%d", Head(from, seq), Clean(master, P.MAX_NAME), t or 0))
 end
 
 function P.DecodeLMA(rest)
   local p = SplitKeepEmpty(rest)
-  if #p ~= 2 then return nil, "field_count" end
-  local r = { master = (p[1] == "" and "") or Name(p[1]), t = Int(p[2], 0, P.MAX_INT) }
-  if not r.master or not r.t then return nil, "invalid" end
+  if #p ~= 4 then return nil, "field_count" end
+  local from, seq = ReadHead(p)
+  local r = { from = from, seq = seq, master = (p[3] == "" and "") or Name(p[3]), t = Int(p[4], 0, P.MAX_INT) }
+  if not r.from or not r.seq or not r.master or not r.t then return nil, "invalid" end
   return r
 end
 
-function P.EncodeLMS(entryId, itemId, endsAt, seconds, eligible)
+function P.EncodeLMS(from, seq, entryId, itemId, endsAt, seconds, eligible)
   local names = {}
   for i, n in ipairs(eligible or {}) do
     names[i] = Clean(n, P.MAX_NAME):gsub(",", "")
   end
-  return Finish(string.format("LMS|%s|%d|%d|%d|%s",
+  return Finish(string.format("LMS|%s|%s|%d|%d|%d|%s", Head(from, seq),
     Clean(entryId, P.MAX_ENTRY), itemId or 0, endsAt or 0, seconds or 0, table.concat(names, ",")))
 end
 
 function P.DecodeLMS(rest)
   local p = SplitKeepEmpty(rest)
-  if #p ~= 5 then return nil, "field_count" end
+  if #p ~= 7 then return nil, "field_count" end
+  local from, seq = ReadHead(p)
   local r = {
-    entryId = EntryId(p[1]),
-    itemId = Int(p[2], 1, P.MAX_INT),
-    endsAt = Int(p[3], 1, P.MAX_INT),
-    seconds = Int(p[4], 1, 600),
+    from = from,
+    seq = seq,
+    entryId = EntryId(p[3]),
+    itemId = Int(p[4], 1, P.MAX_INT),
+    endsAt = Int(p[5], 1, P.MAX_INT),
+    seconds = Int(p[6], 1, 600),
   }
-  if not r.entryId or not r.itemId or not r.endsAt or not r.seconds then return nil, "invalid" end
-  if p[5] ~= "" then
+  if not r.from or not r.seq or not r.entryId or not r.itemId or not r.endsAt or not r.seconds then
+    return nil, "invalid"
+  end
+  if p[7] ~= "" then
     r.eligible = {}
-    for n in p[5]:gmatch("[^,]+") do
+    for n in p[7]:gmatch("[^,]+") do
       if not Name(n) then return nil, "bad_name" end
       r.eligible[#r.eligible + 1] = n
     end
+    if #r.eligible > 40 then return nil, "bad_name" end
   end
   return r
 end
@@ -296,21 +322,26 @@ function P.DecodeLMR(rest)
   return r
 end
 
-function P.EncodeLMW(entryId, winner, kind, roll)
-  return Finish(string.format("LMW|%s|%s|%s|%d",
+function P.EncodeLMW(from, seq, entryId, winner, kind, roll)
+  return Finish(string.format("LMW|%s|%s|%s|%s|%d", Head(from, seq),
     Clean(entryId, P.MAX_ENTRY), Clean(winner, P.MAX_NAME), Clean(kind, 12), roll or 0))
 end
 
 function P.DecodeLMW(rest)
   local p = SplitKeepEmpty(rest)
-  if #p ~= 4 then return nil, "field_count" end
+  if #p ~= 6 then return nil, "field_count" end
+  local from, seq = ReadHead(p)
   local r = {
-    entryId = EntryId(p[1]),
-    winner = Name(p[2]),
-    kind = LOOT_KINDS[p[3]] and p[3] or nil,
-    roll = Int(p[4], 0, 100),
+    from = from,
+    seq = seq,
+    entryId = EntryId(p[3]),
+    winner = Name(p[4]),
+    kind = LOOT_KINDS[p[5]] and p[5] or nil,
+    roll = Int(p[6], 0, 100),
   }
-  if not r.entryId or not r.winner or not r.kind or not r.roll then return nil, "invalid" end
+  if not r.from or not r.seq or not r.entryId or not r.winner or not r.kind or not r.roll then
+    return nil, "invalid"
+  end
   return r
 end
 

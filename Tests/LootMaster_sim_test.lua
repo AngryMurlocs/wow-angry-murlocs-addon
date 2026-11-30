@@ -172,7 +172,7 @@ check("untracked trade recorded", e2.state == "delivered" and LL.LastAward(e2).k
 mira.LM:Award(e2, "Mira", "manual")
 check("raider cannot award", LL.LastAward(e2).winner == "Tok")
 local before = #seen
-mira.GR.Comm:OnAddonMessage("GildenRadar", grubb.GR.Protocol.EncodeLMW(e.id, "Tok", "manual", 0), "GUILD", "Grubb-Realm")
+mira.GR.Comm:OnAddonMessage("GildenRadar", grubb.GR.Protocol.EncodeLMW("Grubb", 1, e.id, "Tok", "manual", 0), "GUILD", "Grubb-Realm")
 check("loot tag on guild channel ignored", #seen == before)
 local wanted = 0
 mira.GR:RegisterMessage("WANTED_V2", function() wanted = wanted + 1 end)
@@ -184,11 +184,75 @@ grubb.LM:SetMaster("Jorn")
 sim:Run(1)
 check("Jorn is loot master on all clients", jorn.LM:IsMaster() and not grubb.LM:IsMaster()
   and mira.LM:MasterName() == "Jorn")
-mira.GR.Comm:OnAddonMessage("GildenRadar", grubb.GR.Protocol.EncodeLMA("Mira", 1), "RAID", "Tok-Realm")
+mira.GR.Comm:OnAddonMessage("GildenRadar", grubb.GR.Protocol.EncodeLMA("Tok", 1, "Mira", 1), "RAID", "Tok-Realm")
 check("LMA from non-leader ignored", mira.LM:MasterName() == "Jorn")
+mira.GR.Comm:OnAddonMessage("GildenRadar", grubb.GR.Protocol.EncodeLMA("Grubb", 9e8, "Tok", 1), "RAID", "Tok-Realm")
+check("LMA naming the leader as sender but sent by someone else ignored", mira.LM:MasterName() == "Jorn")
 grubb.LM:SetMaster("")
 sim:Run(1)
 check("back to leader", grubb.LM:IsMaster())
+
+-- Sender verification on every client.
+do
+  local P = grubb.GR.Protocol
+  local function Wire(c, msg, from)
+    c.GR.Comm:OnAddonMessage("GildenRadar", msg, "RAID", from)
+  end
+  local function Count(tag)
+    local n = 0
+    for _, x in ipairs(seen) do if x.tag == tag and x.to == "Mira" then n = n + 1 end end
+    return n
+  end
+  -- Raider (not the authority) starts a roll: popup must not open on Mira.
+  Wire(mira, P.EncodeLMS("Tok", 5, "fake-1", 18870, 2000000000, 20), "Tok-Realm")
+  local obs = mira.LM._test.Dropped()
+  check("roll start from non-authority dropped", (obs.not_authority or 0) >= 1)
+  Wire(mira, P.EncodeLMS("Jorn", 5, "fake-2", 18870, 2000000000, 20), "Tok-Realm")
+  check("roll start with someone else's name dropped", (obs.spoofed or 0) >= 1)
+  Wire(mira, P.EncodeLMS("Outsider", 5, "fake-3", 18870, 2000000000, 20), "Outsider-Realm")
+  check("message from outside the raid dropped", (obs.not_raider or 0) >= 1)
+  -- Real authority message, then the same sequence number again.
+  local seq = grubb.LM._test.NextSeq()
+  Wire(mira, P.EncodeLMW("Grubb", seq, e.id, "Mira", "manual", 0), "Grubb-Realm")
+  local replays = obs.replay or 0
+  Wire(mira, P.EncodeLMW("Grubb", seq, e.id, "Mira", "manual", 0), "Grubb-Realm")
+  check("replayed award dropped", (obs.replay or 0) == replays + 1)
+  Wire(mira, P.EncodeLMW("Grubb", seq - 100, e.id, "Mira", "manual", 0), "Grubb-Realm")
+  check("old sequence number dropped", (obs.replay or 0) == replays + 2)
+  local before = #seen
+  Wire(mira, "LMX|Jorn|1|whatever", "Jorn-Realm")
+  Wire(mira, "LMW|Jorn|7|" .. e.id .. "|Mi||ra|manual|0", "Jorn-Realm")
+  Wire(mira, "LMW|Jorn|7|" .. string.rep("x", 1100) .. "|Mira|manual|0", "Jorn-Realm")
+  check("unknown type, pipe escape and oversized message dropped", #seen == before)
+  -- Secret sender name: dropped before anything else.
+  mira.env.issecretvalue = function(v) return v == "Grubb-Realm" end
+  Wire(mira, P.EncodeLMW("Grubb", grubb.LM._test.NextSeq(), e.id, "Mira", "manual", 0), "Grubb-Realm")
+  check("secret sender dropped", #seen == before)
+  mira.env.issecretvalue = nil
+end
+
+-- Equipped-item replies: any raider, but only for the entry rolling right now.
+do
+  local P = grubb.GR.Protocol
+  local roll = grubb.LM._test.ActiveEvening()
+  local x = grubb.LM._test.OnChatLoot("You receive loot: |cffa335ee|Hitem:16801::::::::60:::::|h[Handschuhe]|h|r.", "Grubb")
+  local ev2 = grubb.LM._test.ActiveEvening()
+  local e3 = ev2.entries[#ev2.entries]
+  grubb.GR.Comm:OnAddonMessage("GildenRadar", P.EncodeLMR(e3.id, 111), "RAID", "Tok-Realm")
+  check("equipped item for an entry that is not rolling dropped", LL.EquippedFor(e3, "Tok") == nil)
+  grubb.LM:StartRoll(e3)
+  grubb.GR.Comm:OnAddonMessage("GildenRadar", P.EncodeLMR(e3.id, 111), "RAID", "Tok-Realm")
+  check("equipped item for the rolling entry accepted", LL.EquippedFor(e3, "Tok") == 111)
+  grubb.GR.Comm:OnAddonMessage("GildenRadar", P.EncodeLMR(e3.id, 222), "RAID", "Outsider-Realm")
+  check("equipped item from outside the raid dropped", LL.EquippedFor(e3, "Outsider") == nil)
+  sim:Run(25)
+end
+
+-- Own sequence number survives /reload and keeps rising.
+do
+  local before = grubb.GR.db.loot.seq
+  check("sequence number stored", type(before) == "number" and before > 0)
+end
 
 -- Window access: only the authority (raid leader / appointed / master looter).
 local function LastPrint(c) return c.prints[#c.prints] or "" end
@@ -229,8 +293,10 @@ check("no realm suffix in names", not payload:find("%-Realm"))
 -- Saved in the guild scope, survives reload.
 local scope = grubb.GR.Util.GetScopeDB()
 check("stored in guild scope", scope.loot and #scope.loot.evenings == 1)
+local seqBefore = grubb.GR.db.loot.seq
 local g2 = sim:Reload(grubb)
 local scope2 = g2.GR.Util.GetScopeDB()
+check("sequence number kept after reload", g2.GR.db.loot.seq == seqBefore)
 check("survives reload", scope2.loot and scope2.loot.evenings[1].entries[1].state == "delivered")
 
 print(string.format("\n%d failures", fails))

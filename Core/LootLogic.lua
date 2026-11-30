@@ -376,6 +376,74 @@ function LL.CanOpenWindow(o)
   return (o.inRaid and o.isAuthority) and true or false
 end
 
+-- Message checks ------------------------------------------------------------
+-- Each client checks every loot message against its own game state and drops
+-- what does not fit. Names that are secret values arrive as nil (U.Plain) and
+-- count as unverified.
+
+LL.SEQ_WINDOW = 16       -- slightly late sequence numbers still count, once
+LL.AUTHORITY_TAGS = { LMA = "leader", LMS = "authority", LMW = "authority" }
+
+-- Next own sequence number: rises from the stored one (SavedVariables) and
+-- never falls below the wall clock, so it keeps rising even if the store is lost.
+function LL.NextSeq(stored, now)
+  local n = (tonumber(stored) or 0) + 1
+  now = tonumber(now) or 0
+  if now > n then n = now end
+  return n
+end
+
+-- seqs: { [senderKey] = { max, seen = { [seq] = true } } }.
+-- Accepts a sequence number once; drops duplicates and ones far behind the newest.
+function LL.AcceptSeq(seqs, key, seq)
+  if type(seqs) ~= "table" or key == nil or type(seq) ~= "number" then return false end
+  local st = seqs[key]
+  if not st then
+    st = { max = 0, seen = {} }
+    seqs[key] = st
+  end
+  if st.seen[seq] or seq <= st.max - LL.SEQ_WINDOW then return false end
+  st.seen[seq] = true
+  if seq > st.max then
+    st.max = seq
+    for k in pairs(st.seen) do
+      if k <= seq - LL.SEQ_WINDOW then st.seen[k] = nil end
+    end
+  end
+  return true
+end
+
+-- tag: LMA / LMS / LMW; data: decoded message with `from` and `seq`.
+-- ctx: { sender (plain name or nil), same, senderIsLeader, senderIsAuthority, seqs, key }
+-- Returns true, or false + reason: unknown, unverified, spoofed, not_leader,
+-- not_authority, replay. The sequence number is used up only when all else fits.
+function LL.CheckAuthorityMessage(tag, data, ctx)
+  ctx = ctx or {}
+  local need = LL.AUTHORITY_TAGS[tag]
+  if not need or type(data) ~= "table" then return false, "unknown" end
+  local sender = ctx.sender
+  if type(sender) ~= "string" or sender == "" or ctx.key == nil then return false, "unverified" end
+  local same = ctx.same or DefaultSame
+  if not same(data.from, sender) then return false, "spoofed" end
+  if need == "leader" and not ctx.senderIsLeader then return false, "not_leader" end
+  if need == "authority" and not ctx.senderIsAuthority then return false, "not_authority" end
+  if not LL.AcceptSeq(ctx.seqs, ctx.key, data.seq) then return false, "replay" end
+  return true
+end
+
+-- Equipped-item reply from a raider: any raid member, only for the entry that
+-- is rolling right now.
+-- ctx: { sender (plain name or nil), inRaid, activeEntryId }
+function LL.CheckRaiderMessage(data, ctx)
+  ctx = ctx or {}
+  if type(ctx.sender) ~= "string" or ctx.sender == "" then return false, "unverified" end
+  if not ctx.inRaid then return false, "not_raider" end
+  if type(data) ~= "table" or not ctx.activeEntryId or data.entryId ~= ctx.activeEntryId then
+    return false, "inactive"
+  end
+  return true
+end
+
 -- Keeps the newest `max` evenings (list is oldest first).
 function LL.PruneEvenings(list, max)
   max = max or LL.MAX_EVENINGS

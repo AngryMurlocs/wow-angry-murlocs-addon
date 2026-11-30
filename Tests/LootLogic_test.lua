@@ -166,6 +166,48 @@ check("authority in raid opens", W({ inRaid = true, isAuthority = true }))
 check("authority outside raid denied", not W({ inRaid = false, isAuthority = true }))
 check("raider denied", not W({ inRaid = true, isAuthority = false }))
 
+-- Sequence numbers (replay guard)
+check("next seq rises from stored", LL.NextSeq(5, 3) == 6)
+check("next seq never below wall time", LL.NextSeq(5, 1000) == 1000 and LL.NextSeq(nil, 0) == 1)
+local seqs = {}
+check("first seq accepted", LL.AcceptSeq(seqs, "grubb", 100))
+check("duplicate dropped", not LL.AcceptSeq(seqs, "grubb", 100))
+check("higher accepted", LL.AcceptSeq(seqs, "grubb", 105))
+check("slightly late one inside the window accepted once", LL.AcceptSeq(seqs, "grubb", 103)
+  and not LL.AcceptSeq(seqs, "grubb", 103))
+check("old one outside the window dropped", not LL.AcceptSeq(seqs, "grubb", 105 - LL.SEQ_WINDOW))
+check("other sender has its own counter", LL.AcceptSeq(seqs, "jorn", 1))
+check("bad seq dropped", not LL.AcceptSeq(seqs, "grubb", nil) and not LL.AcceptSeq(seqs, nil, 200))
+
+-- Authority messages: sender verified against this client's own state
+local C = LL.CheckAuthorityMessage
+local function Ctx(o)
+  o.same = LL.DefaultSame
+  o.seqs = o.seqs or {}
+  o.key = o.key or (o.sender and o.sender:lower())
+  return o
+end
+check("leader appointment ok", C("LMA", { from = "Grubb", seq = 1 }, Ctx({ sender = "Grubb", senderIsLeader = true })))
+check("secret sender dropped", select(2, C("LMA", { from = "Grubb", seq = 1 }, Ctx({ sender = nil, senderIsLeader = true }))) == "unverified")
+check("from must equal sender", select(2, C("LMS", { from = "Grubb", seq = 1 }, Ctx({ sender = "Tok", senderIsAuthority = true }))) == "spoofed")
+check("appointment only from the leader", select(2, C("LMA", { from = "Jorn", seq = 1 }, Ctx({ sender = "Jorn", senderIsAuthority = true }))) == "not_leader")
+check("roll start only from the authority", select(2, C("LMS", { from = "Tok", seq = 1 }, Ctx({ sender = "Tok", senderIsLeader = true }))) == "not_authority")
+check("award from the authority ok", C("LMW", { from = "Jorn", seq = 1 }, Ctx({ sender = "Jorn", senderIsAuthority = true })))
+check("unknown tag dropped", select(2, C("LMX", { from = "Grubb", seq = 1 }, Ctx({ sender = "Grubb", senderIsAuthority = true, senderIsLeader = true }))) == "unknown")
+local shared = {}
+check("replay dropped", C("LMW", { from = "Jorn", seq = 9 }, Ctx({ sender = "Jorn", senderIsAuthority = true, seqs = shared }))
+  and select(2, C("LMW", { from = "Jorn", seq = 9 }, Ctx({ sender = "Jorn", senderIsAuthority = true, seqs = shared }))) == "replay")
+check("rejected message does not use up its seq", not C("LMW", { from = "Jorn", seq = 10 }, Ctx({ sender = "Jorn", seqs = shared }))
+  and C("LMW", { from = "Jorn", seq = 10 }, Ctx({ sender = "Jorn", senderIsAuthority = true, seqs = shared })))
+
+-- Raider messages (equipped item): any raid member, only for the active entry
+local R = LL.CheckRaiderMessage
+check("raider for active entry ok", R({ entryId = "e1" }, { sender = "Mira", inRaid = true, activeEntryId = "e1" }))
+check("raider secret sender dropped", select(2, R({ entryId = "e1" }, { sender = nil, inRaid = true, activeEntryId = "e1" })) == "unverified")
+check("outsider dropped", select(2, R({ entryId = "e1" }, { sender = "Bob", inRaid = false, activeEntryId = "e1" })) == "not_raider")
+check("other entry dropped", select(2, R({ entryId = "e0" }, { sender = "Mira", inRaid = true, activeEntryId = "e1" })) == "inactive"
+  and select(2, R({ entryId = "e1" }, { sender = "Mira", inRaid = true })) == "inactive")
+
 -- Prune
 local list = {}
 for i = 1, 25 do list[i] = { id = i } end

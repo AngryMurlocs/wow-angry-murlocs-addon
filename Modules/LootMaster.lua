@@ -214,6 +214,14 @@ function LM:MasterName()
   return LeaderName()
 end
 
+-- Own sequence number for authority messages; stored in SavedVariables so it
+-- keeps rising after /reload (receivers drop old and repeated numbers).
+local function NextSeq()
+  local s = Settings()
+  s.seq = LL.NextSeq(s.seq, Now())
+  return s.seq
+end
+
 -- Chat --------------------------------------------------------------------
 
 -- Raid warning needs leader or assist; otherwise plain raid chat. Not in a raid
@@ -380,7 +388,7 @@ function LM:StartRoll(e, eligible)
   else
     Say(string.format(U.L("LOOT_CHAT_ROLL_START"), ItemLabel(e), LL.ROLL_SECONDS), true)
   end
-  GR.Comm:SendRaid(P.EncodeLMS(e.id, e.itemId, e.rollEndsAt, LL.ROLL_SECONDS, eligible))
+  GR.Comm:SendRaid(P.EncodeLMS(MyName(), NextSeq(), e.id, e.itemId, e.rollEndsAt, LL.ROLL_SECONDS, eligible))
   -- The loot master may roll too.
   ShowPopup(e.id, e.itemId, e.rollEndsAt, eligible)
   EnsureTicker()
@@ -501,7 +509,7 @@ function LM:Award(e, winner, kind, roll)
   elseif kind == "bank" then
     Say(string.format(U.L("LOOT_CHAT_BANK"), label), false)
   end
-  GR.Comm:SendRaid(P.EncodeLMW(e.id, winner, kind, roll or 0))
+  GR.Comm:SendRaid(P.EncodeLMW(MyName(), NextSeq(), e.id, winner, kind, roll or 0))
   if not keep then TryDeliver(e) end
   RequestRefresh()
 end
@@ -644,25 +652,10 @@ function LM:SetMaster(name)
     return
   end
   designated = r and r.name or ""
-  GR.Comm:SendRaid(P.EncodeLMA(designated, Now()))
+  GR.Comm:SendRaid(P.EncodeLMA(MyName(), NextSeq(), designated, Now()))
   lastLmaSent = Now()
   U.Print(string.format(U.L("LOOT_MASTER_SET"), self:MasterName() or "?"))
   RequestRefresh()
-end
-
-local function SenderIsLeader(sender)
-  local id = U.CharIdentity(sender)
-  for _, r in ipairs(Roster()) do
-    if r.rank == 2 and r.id == id then return true end
-  end
-  return false
-end
-
-local function SenderMayLead(sender)
-  local r = FindRaider(sender)
-  if not r then return false end
-  if designated and designated ~= "" then return Same(designated, r.name) end
-  return r.rank >= 1
 end
 
 -- Raider side -------------------------------------------------------------------
@@ -672,14 +665,61 @@ local function ObservedEvening()
   return observed
 end
 
+-- Every loot message is checked against this client's own raid roster
+-- (LL.CheckAuthorityMessage / LL.CheckRaiderMessage); anything else is dropped.
+local seqs = {}           -- sender identity -> seen sequence numbers
+local dropped = {}        -- reason -> count (diagnostics)
+
+local function Drop(why)
+  dropped[why] = (dropped[why] or 0) + 1
+  return false
+end
+
+local function VerifyAuthority(tag, sender, data)
+  sender = U.Plain(sender)
+  local r = sender and FindRaider(sender)
+  if not r then return Drop(sender and "not_raider" or "unverified") end
+  local ok, why = LL.CheckAuthorityMessage(tag, data, {
+    sender = sender,
+    same = Same,
+    senderIsLeader = r.rank == 2,
+    senderIsAuthority = IsAuthorityName(r.name),
+    seqs = seqs,
+    key = r.id,
+  })
+  if not ok then return Drop(why) end
+  return true
+end
+
+local function VerifyRaider(sender, data)
+  sender = U.Plain(sender)
+  local r = sender and FindRaider(sender)
+  local ev = ActiveEvening()
+  local active = ev and RollingEntry(ev)
+  local ok, why = LL.CheckRaiderMessage(data, {
+    sender = sender,
+    inRaid = r ~= nil,
+    activeEntryId = active and active.id,
+  })
+  if not ok then return Drop(why) end
+  return r, active
+end
+
 local function OnLootWire(_, tag, sender, data)
-  if tag == "LMA" then
-    if SenderIsLeader(sender) then
-      designated = data.master
+  if tag == "LMR" then
+    if not LM:IsMaster() then return end
+    local r, e = VerifyRaider(sender, data)
+    if r and e and data.itemId > 0 then
+      LL.SetEquipped(e, r.name, data.itemId)
       RequestRefresh()
     end
+    return
+  end
+  if not VerifyAuthority(tag, sender, data) then return end
+  if tag == "LMA" then
+    designated = data.master
+    RequestRefresh()
   elseif tag == "LMS" then
-    if not SenderMayLead(sender) then return end
     if not LM:IsMaster() then
       local ov = ObservedEvening()
       local e = LL.FindEntry(ov, data.entryId)
@@ -691,16 +731,7 @@ local function OnLootWire(_, tag, sender, data)
       e.state, e.rollEndsAt = "rolling", data.endsAt
     end
     ShowPopup(data.entryId, data.itemId, data.endsAt, data.eligible)
-  elseif tag == "LMR" then
-    local ev = ActiveEvening()
-    local e = ev and LM:IsMaster() and LL.FindEntry(ev, data.entryId)
-    local r = FindRaider(sender)
-    if e and r and data.itemId > 0 then
-      LL.SetEquipped(e, r.name, data.itemId)
-      RequestRefresh()
-    end
   elseif tag == "LMW" then
-    if not SenderMayLead(sender) then return end
     if popupEntry and popupEntry.entryId == data.entryId then
       if popup then popup:Hide() end
       popupEntry = nil
@@ -724,7 +755,7 @@ local function OnRosterUpdate()
   -- The leader repeats the assignment so late joiners know the loot master.
   if IsLeader() and designated and designated ~= "" and Now() - lastLmaSent >= LMA_RESEND_SEC then
     lastLmaSent = Now()
-    GR.Comm:SendRaid(P.EncodeLMA(designated, Now()))
+    GR.Comm:SendRaid(P.EncodeLMA(MyName(), NextSeq(), designated, Now()))
   end
 end
 
@@ -1344,4 +1375,6 @@ LM._test = {
   OnEncounterEnd = OnEncounterEnd,
   ActiveEvening = ActiveEvening,
   SetDesignated = function(n) designated = n end,
+  Dropped = function() return dropped end,
+  NextSeq = NextSeq,
 }
