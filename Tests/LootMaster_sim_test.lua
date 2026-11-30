@@ -268,6 +268,22 @@ do
     if grubb.prints[i]:find("10 more minutes", 1, true) then warned = true end
   end
   check("trade warning from the tooltip time", warned)
+
+  -- Tok opens the trade himself: the item he is owed goes in, nothing is accepted.
+  for i = 1, 7 do grubb.trade[i] = nil end
+  local picked, clicked, accepted = {}, {}, 0
+  grubb.env.C_Container.PickupContainerItem = function(bag, slot) picked[#picked + 1] = bag .. ":" .. slot end
+  grubb.env.ClickTradeButton = function(i) clicked[#clicked + 1] = i end
+  grubb.env.AcceptTrade = function() accepted = accepted + 1 end
+  grubb.env.UnitName = function(unit) if unit == "NPC" then return "Tok" end end
+  grubb.LM._test.OnTradeShow()
+  check("owed item put into the trade", #picked == 1 and picked[1] == "0:1" and clicked[1] == 1, #picked)
+  check("trade never accepted automatically", accepted == 0)
+  -- Someone who is owed nothing: trade stays empty.
+  picked, clicked = {}, {}
+  grubb.env.UnitName = function(unit) if unit == "NPC" then return "Mira" end end
+  grubb.LM._test.OnTradeShow()
+  check("nothing put in for a player owed nothing", #picked == 0)
 end
 
 -- Own sequence number survives /reload and keeps rising.

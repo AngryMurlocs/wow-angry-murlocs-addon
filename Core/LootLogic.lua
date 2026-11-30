@@ -294,6 +294,17 @@ function LL.Deliver(e, to, via, now)
   return d
 end
 
+-- Entries awarded to name and not yet handed over, oldest first.
+function LL.OwedTo(ev, name, same)
+  same = same or DefaultSame
+  local out = {}
+  for _, e in ipairs(ev and ev.entries or {}) do
+    local w = e.state == "awarded" and LL.LastAward(e)
+    if w and same(w.winner, name) then out[#out + 1] = e end
+  end
+  return out
+end
+
 -- A completed trade: partner received itemIds from the loot master.
 -- Each item settles at most one entry (oldest first):
 --   awarded to partner          -> D trade                ("delivered")

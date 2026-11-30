@@ -164,6 +164,21 @@ check("other tooltip line", TP("Soulbound", EN_TRADE) == nil and TP(nil, EN_TRAD
 check("no format", TP(EN_TRADE:format("1 hour"), nil) == nil)
 check("unknown unit", TP(EN_TRADE:format("2 fortnights"), EN_TRADE) == nil)
 
+-- Items owed to a player (awarded, not yet handed over), oldest first
+local ov = LL.NewEvening("M", 0, "")
+local o1 = LL.AddItem(ov, { itemId = 11 }, 10)
+local o2 = LL.AddItem(ov, { itemId = 12 }, 20)
+local o3 = LL.AddItem(ov, { itemId = 13 }, 30)
+local o4 = LL.AddItem(ov, { itemId = 14 }, 40)
+LL.Award(o1, "Tok", "roll", 11, { roll = 50 })
+LL.Award(o2, "Mira", "manual", 21)
+LL.Award(o3, "tok", "manual", 31)
+LL.Award(o4, "Tok", "manual", 41)
+LL.Deliver(o4, "Tok", "trade", 42)
+local owed = LL.OwedTo(ov, "Tok")
+check("owed items oldest first, delivered skipped", #owed == 2 and owed[1] == o1 and owed[2] == o3)
+check("nothing owed", #LL.OwedTo(ov, "Jorn") == 0 and #LL.OwedTo(nil, "Tok") == 0)
+
 -- Bosses
 local bv = LL.NewEvening("M", 0, "")
 LL.AddBoss(bv, 1, "A", 100)

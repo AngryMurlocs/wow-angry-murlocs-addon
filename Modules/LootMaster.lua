@@ -32,7 +32,6 @@ local selectedId          -- selected entry id in the window
 local viewIndex           -- evening shown in the window (nil = newest)
 local observed            -- non-master view: session-only evening from LMS/LMW
 local popupEntry          -- { entryId, itemId, endsAt, slot } on the raider side
-local pendingTrade        -- entry we opened a trade for ("Give now")
 local tradePartner, tradeSnapshot, tradeClosedAt
 local pendingMaster = {}  -- loot slot -> entry waiting for LOOT_SLOT_CLEARED
 local windowLoot = {}     -- itemId -> count added from the loot window (skip own-loot echo)
@@ -611,7 +610,7 @@ local function OnLootSlotCleared(slot)
   end
 end
 
--- "Give now": open the trade; TRADE_SHOW puts the item into the first free slot.
+-- "Give now": open the trade; TRADE_SHOW puts the owed items into free slots.
 -- The trade is never accepted automatically.
 function LM:GiveNow(e)
   local w = LL.LastAward(e)
@@ -622,7 +621,6 @@ function LM:GiveNow(e)
     U.Print(string.format(U.L("LOOT_NOT_IN_RAID"), w.winner))
     return
   end
-  pendingTrade = e
   InitiateTrade(r.unit)
 end
 
@@ -636,26 +634,40 @@ local function TradeItemIds()
   return ids
 end
 
+-- Puts every item owed to the trade partner into free trade slots (1-6).
+-- Works for "Give now" and for trades the winner opens. Never accepts.
+local function FillTrade(partner)
+  local ev = ActiveEvening()
+  if not ev or not LM:IsMaster() then return end
+  local r = FindRaider(partner)
+  local owed = LL.OwedTo(ev, r and r.name or U.DisplayCharName(partner), Same)
+  local usedBag, usedSlot = {}, {}
+  for _, e in ipairs(owed) do
+    local free
+    for i = 1, 6 do
+      if not usedSlot[i] and not GetTradePlayerItemLink(i) then
+        free = i
+        break
+      end
+    end
+    if not free then return end
+    local bag, slot = FindInBags(e.itemId, usedBag)
+    if bag then
+      usedBag[bag .. ":" .. slot] = true
+      usedSlot[free] = true
+      C_Container.PickupContainerItem(bag, slot)
+      ClickTradeButton(free)
+    else
+      U.Print(string.format(U.L("LOOT_ITEM_NOT_IN_BAGS"), ItemLabel(e)))
+    end
+  end
+end
+
 local function OnTradeShow()
   tradePartner = U.Plain(UnitName("NPC"))
   tradeSnapshot, tradeClosedAt = nil, nil
-  local e = pendingTrade
-  pendingTrade = nil
-  if not e or not tradePartner then return end
-  local w = LL.LastAward(e)
-  if not w or not Same(w.winner, tradePartner) then return end
-  local bag, slot = FindInBags(e.itemId)
-  if not bag then
-    U.Print(string.format(U.L("LOOT_ITEM_NOT_IN_BAGS"), ItemLabel(e)))
-    return
-  end
-  for i = 1, 6 do
-    if not GetTradePlayerItemLink(i) then
-      C_Container.PickupContainerItem(bag, slot)
-      ClickTradeButton(i)
-      return
-    end
-  end
+  if not tradePartner then return end
+  FillTrade(tradePartner)
 end
 
 local function SnapshotTrade()
