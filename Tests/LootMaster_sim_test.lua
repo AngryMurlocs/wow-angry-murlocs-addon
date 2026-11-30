@@ -35,7 +35,7 @@ local function RaidEnv(name)
     GetNumGroupMembers = function() return #ROSTER end,
     GetRaidRosterInfo = function(i)
       local r = ROSTER[i]
-      if r then return r[1], r[2] end
+      if r then return r[1], r[2], 1, 60, "", "", "", true, false, "", r[3] end
     end,
     UnitIsGroupLeader = function(unit) return unit == "player" and name == "Grubb" end,
     UnitIsGroupAssistant = function() return false end,
@@ -190,50 +190,31 @@ grubb.LM:SetMaster("")
 sim:Run(1)
 check("back to leader", grubb.LM:IsMaster())
 
--- Officer-note gate: [AM:RL] in the officer note.
-local NOTES = { Grubb = "Raidlead", Mira = "", Tok = "heal [am:rl]", Jorn = "" }
-local function GuildEnv(c, canView)
-  c.env.C_GuildInfo = {
-    GuildRoster = function() end,
-    CanViewOfficerNote = function() return canView end,
-  }
-  c.env.GetNumGuildMembers = function() return #ROSTER end
-  c.env.GetGuildRosterInfo = function(i)
-    local n = ROSTER[i][1]
-    return n .. "-Realm", "", 0, 60, "", "", "", NOTES[n]
-  end
-  c.LM._test.RefreshGuildTags()
-end
-GuildEnv(grubb, true)
-check("untagged leader is not loot master while a tag exists", not grubb.LM:IsMaster())
-check("untagged leader cannot start an evening", grubb.LM:StartEvening() == nil)
+-- Window access: only the authority (raid leader / appointed / master looter).
 local function LastPrint(c) return c.prints[#c.prints] or "" end
-check("untagged leader cannot open the window", grubb.LM:Toggle() == false
-  and LastPrint(grubb):find("only for the raid lead and the loot master", 1, true) ~= nil)
-check("raider without notes cannot open the window", mira.LM:Toggle() == false)
-GuildEnv(tok, true)
-check("tagged raider may open the window", tok.LM:Toggle() == true)
-NOTES.Grubb = "Raidlead [AM:RL] main"
-grubb.LM._test.RefreshGuildTags()
-check("tagged leader is loot master", grubb.LM:IsMaster())
-grubb.LM:SetMaster("Mira")
-check("cannot appoint untagged member", grubb.LM:MasterName() == "Grubb")
-NOTES.Grubb = "Raidlead"
-GuildEnv(mira, true)
-local printsBefore = #mira.prints
-mira.GR.Comm:OnAddonMessage("GildenRadar", grubb.GR.Protocol.EncodeLMA("", 2), "RAID", "Grubb-Realm")
-mira.GR.Comm:OnAddonMessage("GildenRadar", grubb.GR.Protocol.EncodeLMA("", 3), "RAID", "Grubb-Realm")
-local warns = 0
-for i = printsBefore + 1, #mira.prints do
-  if mira.prints[i]:find("Grubb is not a registered loot master", 1, true) then warns = warns + 1 end
+check("raider cannot open the window", mira.LM:Toggle() == false
+  and LastPrint(mira):find("only for the raid lead and the loot master", 1, true) ~= nil)
+check("leader may open the window", grubb.LM:Toggle() == true)
+grubb.LM:Toggle()
+grubb.LM:SetMaster("Jorn")
+sim:Run(1)
+check("appointed loot master may open the window", jorn.LM:Toggle() == true)
+check("leader loses the window while someone else is appointed", grubb.LM:Toggle() == false)
+jorn.LM:Toggle()
+grubb.LM:SetMaster("")
+sim:Run(1)
+
+-- Master loot: the game's master looter counts too.
+ROSTER[3][3] = true
+for _, c in pairs(clients) do
+  c.env.C_PartyInfo = { GetLootMethod = function() return 2 end }
+  c.env.Enum = c.env.Enum or {}
+  c.env.Enum.LootMethod = { Masterlooter = 2 }
 end
-check("officer warned once about untagged sender", warns == 1, warns)
-GuildEnv(grubb, false)
-check("notes unreadable: leader decides as before", grubb.LM:IsMaster())
-check("notes unreadable: leader may open the window", grubb.LM:Toggle() == true)
-NOTES.Tok = ""
-GuildEnv(grubb, true)
-check("no tag in guild: leader decides as before", grubb.LM:IsMaster())
+check("master looter is an authority", tok.LM:IsMaster() and grubb.LM:IsMaster() and not mira.LM:IsMaster())
+for _, c in pairs(clients) do c.env.C_PartyInfo.GetLootMethod = function() return 0 end end
+check("master looter flag ignored without master loot", not tok.LM:IsMaster())
+ROSTER[3][3] = nil
 
 -- End and export
 grubb.LM:EndEvening()

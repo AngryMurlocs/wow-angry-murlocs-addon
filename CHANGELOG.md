@@ -7,7 +7,6 @@
 - Awards are announced in raid chat; the window helps hand items over by master loot or trade and also notices trades made by hand
 - Warning before the two-hour trade time of an item runs out
 - "Create string" copies the evening's loot for murlocs.eu
-- Officers can limit who may run loot by adding [AM:RL] to the officer note
 - Only the raid lead and the loot master can open the loot window; everyone in the raid still gets the roll popup
 
 ## 0.11.33

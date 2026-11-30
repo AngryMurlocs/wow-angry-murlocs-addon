@@ -350,61 +350,30 @@ function LL.TradeWarnings(ev, now)
   return out
 end
 
--- Officer-note gate ---------------------------------------------------------
--- Officers mark who may run loot by putting [AM:RL] anywhere in the guild
--- officer note (any case). The gate is active only when at least one member
--- carries the tag; until then the raid leader alone decides, as before.
+-- Authority ----------------------------------------------------------------
+-- Every client decides this from its own game state: the raid leader, or the
+-- loot master the raid leader appointed (LMA, accepted only from the current
+-- leader). With master loot as the loot method the game's master looter counts too.
 
-LL.RL_TAG = "[am:rl]"
-
-function LL.HasRLTag(note)
-  if type(note) ~= "string" or note == "" then return false end
-  return note:lower():find(LL.RL_TAG, 1, true) ~= nil
-end
-
--- o: { hasTag, anyTag, canViewNotes, isLeader, isAppointed }
--- Returns allowed, reason:
---   "role"         not raid leader / appointed loot master
---   "unverifiable" this client cannot read officer notes: allowed as before
---   "open"         no tag anywhere in the guild: allowed as before
---   "tagged"       gate active and the player carries the tag
---   "untagged"     gate active and the player has no tag
-function LL.GateDecision(o)
+-- o: { name, leader, designated = name | "" | nil, masterLooter, same }
+function LL.IsAuthority(o)
   o = o or {}
-  if not (o.isLeader or o.isAppointed) then return false, "role" end
-  if not o.canViewNotes then return true, "unverifiable" end
-  if not o.anyTag then return true, "open" end
-  if o.hasTag then return true, "tagged" end
-  return false, "untagged"
+  local same = o.same or DefaultSame
+  local name = o.name
+  if type(name) ~= "string" or name == "" then return false end
+  if o.masterLooter and same(name, o.masterLooter) then return true end
+  if type(o.designated) == "string" and o.designated ~= "" then
+    return same(name, o.designated)
+  end
+  return o.leader ~= nil and same(name, o.leader)
 end
 
--- Leader appoints someone: only a tagged member while the gate is readable and active.
--- o: { targetHasTag, anyTag, canViewNotes }
-function LL.CanAppoint(o)
-  o = o or {}
-  if not o.canViewNotes or not o.anyTag then return true end
-  return o.targetHasTag and true or false
-end
-
--- Officer clients check senders of loot master messages. Warn only; never block,
--- because members who cannot read notes cannot check this anyway.
--- o: { hasTag, anyTag, canViewNotes }
-function LL.SenderWarning(o)
-  o = o or {}
-  return (o.canViewNotes and o.anyTag and not o.hasTag) and true or false
-end
-
--- Who may open the loot master window (the raider roll popup is not affected).
--- o: { hasTag, anyTag, canViewNotes, isLeader, isAppointed, inRaid }
---   a) notes readable, gate active, player tagged: any time, also outside a raid
---   b) notes readable, nobody tagged: raid leader / appointed loot master in a raid
---   c) notes unreadable: raid leader / appointed loot master in a raid
+-- Only the authority opens the loot master window, and only in a raid.
+-- Everyone else still gets the roll popup.
+-- o: { inRaid, isAuthority }
 function LL.CanOpenWindow(o)
   o = o or {}
-  if o.canViewNotes and o.anyTag then
-    return o.hasTag and true or false
-  end
-  return (o.inRaid and (o.isLeader or o.isAppointed)) and true or false
+  return (o.inRaid and o.isAuthority) and true or false
 end
 
 -- Keeps the newest `max` evenings (list is oldest first).

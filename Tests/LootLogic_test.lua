@@ -150,39 +150,21 @@ check("recent encounter", LL.RecentEncounter(bv, 600) == 2)
 check("encounter too old", LL.RecentEncounter(bv, 5000) == nil)
 check("same boss later counts again", LL.AddBoss(bv, 1, "A", 100 + 3600) ~= nil)
 
--- Officer-note gate
-check("tag anywhere, any case", LL.HasRLTag("Tank, [am:Rl] seit 2026") and LL.HasRLTag("[AM:RL]"))
-check("no tag", not LL.HasRLTag("AM:RL") and not LL.HasRLTag("") and not LL.HasRLTag(nil))
-local G = LL.GateDecision
-check("not leader -> role", select(2, G({ hasTag = true, anyTag = true, canViewNotes = true })) == "role")
-check("cannot read notes -> allowed as before", G({ isLeader = true, canViewNotes = false, anyTag = true })
-  and select(2, G({ isLeader = true, canViewNotes = false })) == "unverifiable")
-check("no tag in guild -> leader allowed", select(2, G({ isLeader = true, canViewNotes = true, anyTag = false })) == "open")
-check("gate active, leader tagged", select(2, G({ isLeader = true, canViewNotes = true, anyTag = true, hasTag = true })) == "tagged")
-check("gate active, leader untagged blocked", G({ isLeader = true, canViewNotes = true, anyTag = true }) == false)
-check("appointed untagged blocked", select(2, G({ isAppointed = true, canViewNotes = true, anyTag = true })) == "untagged")
-check("appointed tagged allowed", G({ isAppointed = true, canViewNotes = true, anyTag = true, hasTag = true }))
-check("appoint untagged refused", not LL.CanAppoint({ canViewNotes = true, anyTag = true, targetHasTag = false }))
-check("appoint tagged ok", LL.CanAppoint({ canViewNotes = true, anyTag = true, targetHasTag = true }))
-check("appoint anyone when gate off", LL.CanAppoint({ canViewNotes = true, anyTag = false })
-  and LL.CanAppoint({ canViewNotes = false, anyTag = true }))
-check("sender warning only for officers with active gate", LL.SenderWarning({ canViewNotes = true, anyTag = true })
-  and not LL.SenderWarning({ canViewNotes = true, anyTag = true, hasTag = true })
-  and not LL.SenderWarning({ canViewNotes = false, anyTag = true })
-  and not LL.SenderWarning({ canViewNotes = true, anyTag = false }))
+-- Authority: raid leader, else the appointed loot master; master looter too
+local A = function(o) o.same = o.same or LL.DefaultSame return LL.IsAuthority(o) end
+check("leader without appointment", A({ name = "Grubb", leader = "Grubb" }))
+check("raider is no authority", not A({ name = "Mira", leader = "Grubb" }))
+check("appointed replaces leader", A({ name = "Jorn", leader = "Grubb", designated = "Jorn" })
+  and not A({ name = "Grubb", leader = "Grubb", designated = "Jorn" }))
+check("empty appointment = leader", A({ name = "Grubb", leader = "Grubb", designated = "" }))
+check("master looter counts too", A({ name = "Tok", leader = "Grubb", designated = "Jorn", masterLooter = "Tok" }))
+check("no name, no authority", not A({ name = nil, leader = "Grubb" }) and not A({ name = "Grubb" }))
 
 -- Window access
 local W = LL.CanOpenWindow
-check("a) tagged player opens outside a raid", W({ canViewNotes = true, anyTag = true, hasTag = true }))
-check("a) tagged non-leader opens in a raid", W({ canViewNotes = true, anyTag = true, hasTag = true, inRaid = true }))
-check("gate active, untagged leader denied", not W({ canViewNotes = true, anyTag = true, isLeader = true, inRaid = true }))
-check("b) nobody tagged, leader in raid", W({ canViewNotes = true, anyTag = false, isLeader = true, inRaid = true }))
-check("b) nobody tagged, appointed in raid", W({ canViewNotes = true, isAppointed = true, inRaid = true }))
-check("b) nobody tagged, leader outside raid denied", not W({ canViewNotes = true, isLeader = true, inRaid = false }))
-check("b) nobody tagged, raider denied", not W({ canViewNotes = true, inRaid = true }))
-check("c) notes unreadable, leader in raid", W({ canViewNotes = false, anyTag = false, isLeader = true, inRaid = true }))
-check("c) notes unreadable, raider denied", not W({ canViewNotes = false, inRaid = true, hasTag = true }))
-check("c) notes unreadable, outside raid denied", not W({ canViewNotes = false, isLeader = true }))
+check("authority in raid opens", W({ inRaid = true, isAuthority = true }))
+check("authority outside raid denied", not W({ inRaid = false, isAuthority = true }))
+check("raider denied", not W({ inRaid = true, isAuthority = false }))
 
 -- Prune
 local list = {}
