@@ -190,6 +190,44 @@ grubb.LM:SetMaster("")
 sim:Run(1)
 check("back to leader", grubb.LM:IsMaster())
 
+-- Officer-note gate: [AM:RL] in the officer note.
+local NOTES = { Grubb = "Raidlead", Mira = "", Tok = "heal [am:rl]", Jorn = "" }
+local function GuildEnv(c, canView)
+  c.env.C_GuildInfo = {
+    GuildRoster = function() end,
+    CanViewOfficerNote = function() return canView end,
+  }
+  c.env.GetNumGuildMembers = function() return #ROSTER end
+  c.env.GetGuildRosterInfo = function(i)
+    local n = ROSTER[i][1]
+    return n .. "-Realm", "", 0, 60, "", "", "", NOTES[n]
+  end
+  c.LM._test.RefreshGuildTags()
+end
+GuildEnv(grubb, true)
+check("untagged leader is not loot master while a tag exists", not grubb.LM:IsMaster())
+check("untagged leader cannot start an evening", grubb.LM:StartEvening() == nil)
+NOTES.Grubb = "Raidlead [AM:RL] main"
+grubb.LM._test.RefreshGuildTags()
+check("tagged leader is loot master", grubb.LM:IsMaster())
+grubb.LM:SetMaster("Mira")
+check("cannot appoint untagged member", grubb.LM:MasterName() == "Grubb")
+NOTES.Grubb = "Raidlead"
+GuildEnv(mira, true)
+local printsBefore = #mira.prints
+mira.GR.Comm:OnAddonMessage("GildenRadar", grubb.GR.Protocol.EncodeLMA("", 2), "RAID", "Grubb-Realm")
+mira.GR.Comm:OnAddonMessage("GildenRadar", grubb.GR.Protocol.EncodeLMA("", 3), "RAID", "Grubb-Realm")
+local warns = 0
+for i = printsBefore + 1, #mira.prints do
+  if mira.prints[i]:find("Grubb is not a registered loot master", 1, true) then warns = warns + 1 end
+end
+check("officer warned once about untagged sender", warns == 1, warns)
+GuildEnv(grubb, false)
+check("notes unreadable: leader decides as before", grubb.LM:IsMaster())
+NOTES.Tok = ""
+GuildEnv(grubb, true)
+check("no tag in guild: leader decides as before", grubb.LM:IsMaster())
+
 -- End and export
 grubb.LM:EndEvening()
 local str = grubb.GR.LootExport.Build(ev, { exportedAt = ev.ending, version = "t" })

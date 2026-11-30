@@ -165,12 +165,90 @@ local function IsLeader()
   return UnitIsGroupLeader and UnitIsGroupLeader("player") and true or false
 end
 
-function LM:IsMaster()
-  if not IsInRaid or not IsInRaid() then return false end
-  if designated and designated ~= "" then
-    return Same(designated, MyName())
+-- Officer-note gate ([AM:RL] in the guild officer note, see docs/loot-master.md).
+-- Cached from the guild roster, refreshed on GUILD_ROSTER_UPDATE.
+local guildTags = {}      -- CharIdentity -> true for members carrying the tag
+local anyGuildTag = false
+local senderWarned = {}   -- CharIdentity -> time of the last local warning
+local SENDER_WARN_SEC = 600
+
+local function CanViewNotes()
+  if not IsInGuild or not IsInGuild() then return false end
+  if not C_GuildInfo or type(C_GuildInfo.CanViewOfficerNote) ~= "function" then return false end
+  local ok, can = pcall(C_GuildInfo.CanViewOfficerNote)
+  return ok and U.Plain(can) == true
+end
+
+local function RefreshGuildTags()
+  wipe(guildTags)
+  anyGuildTag = false
+  if not CanViewNotes() or type(GetNumGuildMembers) ~= "function" then return end
+  for i = 1, (GetNumGuildMembers() or 0) do
+    local name, _, _, _, _, _, _, officerNote = GetGuildRosterInfo(i)
+    name, officerNote = U.Plain(name), U.Plain(officerNote)
+    if name and LL.HasRLTag(officerNote) then
+      local id = U.CharIdentity(name)
+      if id then
+        guildTags[id] = true
+        anyGuildTag = true
+      end
+    end
   end
-  return IsLeader()
+end
+
+local function RequestGuildRoster()
+  if IsInGuild and IsInGuild() and C_GuildInfo and type(C_GuildInfo.GuildRoster) == "function" then
+    pcall(C_GuildInfo.GuildRoster)
+  end
+end
+
+local function HasTag(name)
+  local id = U.CharIdentity(name)
+  return id ~= nil and guildTags[id] == true
+end
+
+local function Gate(isLeader, isAppointed)
+  return LL.GateDecision({
+    hasTag = HasTag(MyName()),
+    anyTag = anyGuildTag,
+    canViewNotes = CanViewNotes(),
+    isLeader = isLeader,
+    isAppointed = isAppointed,
+  })
+end
+
+-- Officers get one local note per sender (rate-limited); messages stay accepted.
+local function WarnIfUntagged(name)
+  if not name or name == "" then return end
+  if not LL.SenderWarning({ hasTag = HasTag(name), anyTag = anyGuildTag, canViewNotes = CanViewNotes() }) then
+    return
+  end
+  local id = U.CharIdentity(name) or name
+  local now = U.WallTime()
+  if senderWarned[id] and now - senderWarned[id] < SENDER_WARN_SEC then return end
+  senderWarned[id] = now
+  U.Print(string.format(U.L("LOOT_GATE_SENDER_WARN"), U.DisplayCharName(name)))
+end
+
+-- Raid leader or appointed loot master, before the officer-note gate.
+local function HasMasterRole()
+  if not IsInRaid or not IsInRaid() then return false, false end
+  if designated and designated ~= "" then
+    return false, Same(designated, MyName())
+  end
+  return IsLeader(), false
+end
+
+function LM:IsMaster()
+  local isLeader, isAppointed = HasMasterRole()
+  if not (isLeader or isAppointed) then return false end
+  return (Gate(isLeader, isAppointed))
+end
+
+-- Leader may appoint a loot master (gate applies to the leader too).
+local function MayAppoint()
+  if not IsInRaid or not IsInRaid() or not IsLeader() then return false end
+  return (Gate(true, false))
 end
 
 function LM:MasterName()
@@ -213,6 +291,11 @@ end
 -- Evening ---------------------------------------------------------------------
 
 function LM:StartEvening()
+  local isLeader, isAppointed = HasMasterRole()
+  if (isLeader or isAppointed) and not self:IsMaster() then
+    U.Print(U.L("LOOT_GATE_UNTAGGED"))
+    return nil
+  end
   local st = Store()
   if not st then
     U.Print(U.L("LOOT_NO_STORE"))
@@ -605,9 +688,17 @@ function LM:SetMaster(name)
     U.Print(U.L("LOOT_ONLY_LEADER"))
     return
   end
+  if not MayAppoint() then
+    U.Print(U.L("LOOT_GATE_UNTAGGED"))
+    return
+  end
   local r = name and name ~= "" and FindRaider(name) or nil
   if name and name ~= "" and not r then
     U.Print(string.format(U.L("LOOT_NOT_IN_RAID"), name))
+    return
+  end
+  if r and not LL.CanAppoint({ targetHasTag = HasTag(r.name), anyTag = anyGuildTag, canViewNotes = CanViewNotes() }) then
+    U.Print(string.format(U.L("LOOT_GATE_TARGET_UNTAGGED"), r.name))
     return
   end
   designated = r and r.name or ""
@@ -642,11 +733,14 @@ end
 local function OnLootWire(_, tag, sender, data)
   if tag == "LMA" then
     if SenderIsLeader(sender) then
+      WarnIfUntagged(sender)
+      if data.master ~= "" then WarnIfUntagged(data.master) end
       designated = data.master
       RequestRefresh()
     end
   elseif tag == "LMS" then
     if not SenderMayLead(sender) then return end
+    WarnIfUntagged(sender)
     if not LM:IsMaster() then
       local ov = ObservedEvening()
       local e = LL.FindEntry(ov, data.entryId)
@@ -926,7 +1020,7 @@ local function EnsureFrame()
   if frame then return frame end
   local s = Settings()
   frame = CreateFrame("Frame", "AngryMurlocsLootFrame", UIParent, "BasicFrameTemplateWithInset")
-  frame:SetSize(640, 470)
+  frame:SetSize(640, 492)
   U.MakeMovable(frame, {
     getPoint = function() return s.point end,
     setPoint = function(pt) s.point = pt end,
@@ -994,8 +1088,15 @@ local function EnsureFrame()
   -- Detail (right)
   local box = CreateFrame("Frame", nil, frame)
   box:SetPoint("TOPLEFT", listBox, "TOPRIGHT", 8, 0)
-  box:SetPoint("BOTTOMRIGHT", -12, 12)
+  box:SetPoint("BOTTOMRIGHT", -12, 32)
   T.ApplyPanelBackdrop(box, T.BG_ALT)
+
+  -- Officer-note gate hint (bottom line).
+  frame.gate = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  frame.gate:SetPoint("BOTTOMLEFT", 14, 10)
+  frame.gate:SetPoint("BOTTOMRIGHT", -14, 10)
+  frame.gate:SetJustifyH("LEFT")
+  T.SetTextColor(frame.gate, T.WARN)
   detail.box = box
   detail.item = CreateFrame("Button", nil, box)
   detail.item:SetPoint("TOPLEFT", 8, -8)
@@ -1068,6 +1169,7 @@ local function EnsureFrame()
   detail.bankBtn:SetPoint("LEFT", detail.deBtn, "RIGHT", 4, 0)
 
   frame:SetScript("OnShow", function()
+    RequestGuildRoster()
     EnsureTicker()
     Refresh()
   end)
@@ -1125,9 +1227,19 @@ Refresh = function()
   else
     frame.status:SetText(U.L("LOOT_STATUS_NO_RAID"))
   end
+  local isLeader, isAppointed = HasMasterRole()
+  local role = isLeader or isAppointed
+  local _, gateWhy = Gate(isLeader, isAppointed)
+  if role and gateWhy == "unverifiable" and IsInGuild and IsInGuild() then
+    frame.gate:SetText(U.L("LOOT_GATE_NO_NOTES"))
+  elseif role and gateWhy == "untagged" then
+    frame.gate:SetText(U.L("LOOT_GATE_UNTAGGED"))
+  else
+    frame.gate:SetText("")
+  end
   frame.eveningBtn:SetText(U.L(ActiveEvening() and "LOOT_BTN_EVENING_END" or "LOOT_BTN_EVENING_START"))
-  SetEnabled(frame.eveningBtn, true, master or ActiveEvening() ~= nil)
-  SetEnabled(frame.masterBtn, true, IsLeader() and IsInRaid() and true or false)
+  SetEnabled(frame.eveningBtn, master or ActiveEvening() ~= nil, role or ActiveEvening() ~= nil)
+  SetEnabled(frame.masterBtn, MayAppoint(), IsLeader() and IsInRaid() and true or false)
   SetEnabled(frame.exportBtn, ev ~= nil and ev ~= observed, true)
 
   if ev and ev ~= observed then
@@ -1232,6 +1344,10 @@ local HANDLERS = {
   GROUP_ROSTER_UPDATE = OnRosterUpdate,
   PARTY_LEADER_CHANGED = function() designated = nil RequestRefresh() end,
   INSPECT_READY = OnInspectReady,
+  GUILD_ROSTER_UPDATE = function()
+    RefreshGuildTags()
+    RequestRefresh()
+  end,
   TRADE_SHOW = OnTradeShow,
   TRADE_PLAYER_ITEM_CHANGED = SnapshotTrade,
   TRADE_ACCEPT_UPDATE = SnapshotTrade,
@@ -1253,6 +1369,8 @@ function LM:OnEnable()
   end
   GR:BindMessage(self, "LOOT_WIRE", OnLootWire)
   if ActiveEvening() then EnsureTicker() end
+  RefreshGuildTags()
+  RequestGuildRoster()
 end
 
 -- /am loot [quality 0-5 | master <name>]
@@ -1292,4 +1410,5 @@ LM._test = {
   OnEncounterEnd = OnEncounterEnd,
   ActiveEvening = ActiveEvening,
   SetDesignated = function(n) designated = n end,
+  RefreshGuildTags = RefreshGuildTags,
 }
