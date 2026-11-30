@@ -26,6 +26,17 @@ Würfel-Start, Zuweisung und Plündermeister-Bestimmung laufen als Addon-Nachric
 
 Das getragene Item, das ein Raider beim Würfeln mitschickt, kommt von jedem Raidmitglied an, zählt aber nur für das Item, um das gerade gewürfelt wird.
 
+## Würfeln
+
+- **Ohne Countdown (Standard):** „Würfeln starten“ öffnet das Würfeln ohne Ende. Würfe kommen live ins Fenster. Der Knopf heißt dann „Würfeln beenden“; erst damit endet das Würfeln und der Gewinner steht zum Bestätigen da.
+- **Mit Countdown:** Haken „Mit Countdown“ im Beutefenster, Länge im Feld daneben (5–120 Sekunden, Standard 20). Oder `/am loot countdown <Sekunden>`, `/am loot countdown on|off`. Gespeichert in den Einstellungen. Das Würfeln endet von selbst; „Würfeln beenden“ geht trotzdem vorher.
+- Bei Gleichstand würfeln nur die Gleichen neu, mit derselben Art (offen oder dieselben Sekunden).
+- Das Würfelfenster der Raider zeigt die Sekunden oder „Offen, bis der Plündermeister beendet“ und schließt sich, sobald die Ende-Nachricht kommt. Die Ende-Nachricht wird genauso geprüft wie Start und Zuweisung.
+
+## Chat
+
+Der Client des Plündermeisters sagt jeden Schritt im Raid an, damit auch Spieler ohne Addon mitkommen: Start (Raidwarnung, mit Sekunden bei Countdown), „noch 10 / 5 Sekunden“, Ende, Gleichstand und wer neu würfelt, niemand gewürfelt, Gewinner mit Wurf, manuelle Zuweisung, Entzaubern, Gildenbank, geänderter Gewinner und Übergabe. Einzelne Würfe werden nicht angesagt. Darf der Raidchat nicht gesendet werden (nicht im Raid, Fehler), steht der Text nur im eigenen Chat. Ohne Raidleitung oder Assistent geht die Raidwarnung als normaler Raidchat.
+
 ## Übergabe
 
 - **„Jetzt geben“** gibt das Item per Plündermeister-Beute oder öffnet den Handel und legt das Item hinein. Ist der Gewinner zu weit weg zum Handeln, flüstert das Addon ihn stattdessen an, herzukommen (höchstens alle 30 Sekunden).
