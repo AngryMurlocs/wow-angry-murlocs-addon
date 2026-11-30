@@ -26,6 +26,8 @@ local FILES = {
   "Core/RecipeSyncLogic.lua",
   "Core/Comm.lua",
   "Core/WantedLogic.lua",
+  "Core/LootLogic.lua",
+  "Core/LootExport.lua",
   "Core/RecipeCategories.lua",
   "Core/RecipeListView.lua",
 }

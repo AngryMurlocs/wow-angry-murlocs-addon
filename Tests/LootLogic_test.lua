@@ -1,0 +1,169 @@
+-- From repo root: luajit Tests/LootLogic_test.lua
+AngryMurlocs = AngryMurlocs or {}
+dofile("Core/LootLogic.lua")
+
+local LL = AngryMurlocs.LootLogic
+
+local fails = 0
+local function check(name, cond)
+  if cond then
+    print("OK  " .. name)
+  else
+    fails = fails + 1
+    print("FAIL " .. name)
+  end
+end
+
+-- Roll parsing: the format comes from the client's RANDOM_ROLL_RESULT.
+local EN = "%s rolls %d (%d-%d)"
+local DE = "%s würfelt. Ergebnis: %d (%d-%d)"
+local rpEn = LL.BuildRollPattern(EN)
+local rpDe = LL.BuildRollPattern(DE)
+check("pattern en built", rpEn ~= nil)
+check("pattern de built", rpDe ~= nil)
+
+local n, r, lo, hi = LL.ParseRoll("Mira rolls 87 (1-100)", rpEn)
+check("en parse", n == "Mira" and r == 87 and lo == 1 and hi == 100)
+n, r, lo, hi = LL.ParseRoll("Jörn Äxtebrecher würfelt. Ergebnis: 12 (1-100)", rpDe)
+check("de parse with space and umlauts", n == "Jörn Äxtebrecher" and r == 12 and lo == 1 and hi == 100)
+n, r = LL.ParseRoll("Mira-Realm rolls 5 (1-50)", rpEn)
+check("en parse other range", n == "Mira-Realm" and r == 5)
+check("en pattern ignores de text", LL.ParseRoll("Mira würfelt. Ergebnis: 12 (1-100)", rpEn) == nil)
+check("garbage", LL.ParseRoll("Mira says hi", rpEn) == nil)
+check("non-string", LL.ParseRoll(nil, rpEn) == nil)
+local rpPos = LL.BuildRollPattern("%2$d (%3$d-%4$d) : %1$s")
+n, r, lo, hi = LL.ParseRoll("42 (1-100) : Tok", rpPos)
+check("positional format", n == "Tok" and r == 42 and lo == 1 and hi == 100)
+check("bad format rejected", LL.BuildRollPattern("%s rolls") == nil)
+check("magic chars escaped", LL.BuildRollPattern("%s [rolls]. %d (%d-%d)?") ~= nil
+  and select(2, LL.ParseRoll("A [rolls]. 3 (1-100)?", LL.BuildRollPattern("%s [rolls]. %d (%d-%d)?"))) == 3)
+
+-- Rules -------------------------------------------------------------------
+local ev = LL.NewEvening("Grubb", 1000, "MC")
+check("evening id", ev.id == "Grubb-1000")
+local e = LL.AddItem(ev, { itemId = 5, name = "Thing", quality = 4 }, 1100)
+check("entry open", e.state == "open")
+check("roll before start rejected", select(2, LL.AddRoll(e, "A", 50, 1, 100, 1101, {})) == "not_rolling")
+LL.StartRoll(e, 1200, 20)
+check("state rolling", e.state == "rolling" and e.rollEndsAt == 1220)
+check("range 1-50 rejected", select(2, LL.AddRoll(e, "A", 30, 1, 50, 1201, {})) == "range")
+check("range 2-100 rejected", select(2, LL.AddRoll(e, "A", 30, 2, 100, 1201, {})) == "range")
+check("non raider rejected", select(2, LL.AddRoll(e, "Stranger", 99, 1, 100, 1201, { isRaider = false })) == "not_raider")
+check("first roll ok", LL.AddRoll(e, "A", 30, 1, 100, 1201, { isRaider = true }))
+check("second roll same player ignored", select(2, LL.AddRoll(e, "a", 99, 1, 100, 1202, {})) == "duplicate")
+check("custom same fn", select(2, LL.AddRoll(e, "A-Realm", 99, 1, 100, 1202, {
+  same = function(x, y) return x:match("^[^-]+"):lower() == y:match("^[^-]+"):lower() end,
+})) == "duplicate")
+check("late roll rejected", select(2, LL.AddRoll(e, "B", 99, 1, 100, 1222, {})) == "late")
+check("roll in grace ok", LL.AddRoll(e, "B", 60, 1, 100, 1221, {}))
+check("only first roll stored", #e.rolls == 2)
+local res = LL.FinishRoll(e)
+check("winner B", res.kind == "winner" and res.player == "B" and res.roll == 60)
+check("state confirm with candidate", e.state == "confirm" and e.candidate.player == "B")
+-- Master picks someone else instead.
+LL.Award(e, "A", "roll", 1230, { roll = 30 })
+check("awarded other", e.state == "awarded" and LL.LastAward(e).winner == "A")
+
+-- Nobody rolls
+local e2 = LL.AddItem(ev, { itemId = 6, name = "Other" }, 1300)
+check("counter increments", e2.id == "Grubb-1300-2")
+LL.StartRoll(e2, 1300, 20)
+check("no rolls -> none", LL.FinishRoll(e2).kind == "none" and e2.state == "open")
+check("finish twice is nil", LL.FinishRoll(e2) == nil)
+
+-- Three-way tie, then tie again among two, then winner
+local e3 = LL.AddItem(ev, { itemId = 7 }, 1400)
+LL.StartRoll(e3, 1400, 20)
+LL.AddRoll(e3, "A", 70, 1, 100, 1401, {})
+LL.AddRoll(e3, "B", 70, 1, 100, 1402, {})
+LL.AddRoll(e3, "C", 70, 1, 100, 1403, {})
+LL.AddRoll(e3, "D", 10, 1, 100, 1404, {})
+res = LL.FinishRoll(e3)
+check("three-way tie", res.kind == "tie" and #res.players == 3)
+LL.StartRoll(e3, 1430, 20, res.players)
+check("D not eligible on re-roll", select(2, LL.AddRoll(e3, "D", 100, 1, 100, 1431, {})) == "not_eligible")
+check("A re-rolls (new round)", LL.AddRoll(e3, "A", 40, 1, 100, 1431, {}))
+LL.AddRoll(e3, "B", 40, 1, 100, 1432, {})
+res = LL.FinishRoll(e3)
+check("C did not roll, A/B tie again", res.kind == "tie" and #res.players == 2)
+LL.StartRoll(e3, 1460, 20, res.players)
+LL.AddRoll(e3, "B", 3, 1, 100, 1461, {})
+LL.AddRoll(e3, "A", 2, 1, 100, 1462, {})
+res = LL.FinishRoll(e3)
+check("B wins third round", res.kind == "winner" and res.player == "B" and res.roll == 3)
+check("all rolls kept for export", #e3.rolls == 8)
+check("round rolls sorted", LL.RoundRolls(e3)[1].player == "B")
+
+-- Equipped item lookup
+LL.SetEquipped(e3, "B", 123)
+check("equipped lookup", LL.EquippedFor(e3, "b") == 123)
+check("equipped rejects 0", not LL.SetEquipped(e3, "C", 0))
+
+-- Trade matching ------------------------------------------------------------
+local tv = LL.NewEvening("M", 0, "")
+local a1 = LL.AddItem(tv, { itemId = 100 }, 10)
+local a2 = LL.AddItem(tv, { itemId = 100 }, 11)
+local a3 = LL.AddItem(tv, { itemId = 200 }, 12)
+LL.Award(a1, "X", "roll", 20, { roll = 50 })
+LL.Award(a2, "Y", "roll", 21, { roll = 60 })
+local m = LL.MatchTrade(tv, "Y", { 100 }, 30)
+check("trade picks the award for the partner", #m == 1 and m[1].entry == a2 and m[1].action == "delivered")
+check("other award untouched", a1.state == "awarded")
+m = LL.MatchTrade(tv, "Z", { 200 }, 31)
+check("unawarded item -> W trade + D trade", #m == 1 and m[1].action == "traded"
+  and LL.LastAward(a3).kind == "trade" and LL.LastAward(a3).winner == "Z" and a3.deliveries[1].via == "trade")
+m = LL.MatchTrade(tv, "Q", { 100 }, 32)
+check("item awarded to X given to Q -> trade", #m == 1 and m[1].entry == a1 and LL.LastAward(a1).winner == "Q")
+check("unknown item ignored", #LL.MatchTrade(tv, "Q", { 999 }, 33) == 0)
+check("delivered item not matched again", #LL.MatchTrade(tv, "Q", { 100 }, 34) == 0)
+
+-- Two copies in one trade settle two entries
+local tv2 = LL.NewEvening("M", 0, "")
+local b1 = LL.AddItem(tv2, { itemId = 9 }, 1)
+local b2 = LL.AddItem(tv2, { itemId = 9 }, 2)
+m = LL.MatchTrade(tv2, "P", { 9, 9 }, 5)
+check("two copies two entries", #m == 2 and b1.state == "delivered" and b2.state == "delivered")
+
+-- Master loot delivery
+local tv3 = LL.NewEvening("M", 0, "")
+local c1 = LL.AddItem(tv3, { itemId = 1 }, 1)
+LL.Award(c1, "P", "manual", 2)
+LL.Deliver(c1, "P", "master", 3)
+check("master delivery", c1.state == "delivered" and c1.deliveries[1].via == "master")
+check("bad kind rejected", LL.Award(c1, "P", "greed", 4) == nil)
+
+-- Trade window warnings
+local wv = LL.NewEvening("M", 0, "")
+local w1 = LL.AddItem(wv, { itemId = 1 }, 1000)
+local w2 = LL.AddItem(wv, { itemId = 2 }, 1000)
+LL.Award(w2, "P", "bank", 1001, { keep = true })
+check("no warning early", #LL.TradeWarnings(wv, 1000 + 7200 - 901) == 0)
+local warn = LL.TradeWarnings(wv, 1000 + 7200 - 900)
+check("warning at 15 min", #warn == 1 and warn[1].entry == w1)
+check("warning once", #LL.TradeWarnings(wv, 1000 + 7200 - 100) == 0)
+
+-- Bosses
+local bv = LL.NewEvening("M", 0, "")
+LL.AddBoss(bv, 1, "A", 100)
+LL.AddBoss(bv, 2, "B", 500)
+check("recent encounter", LL.RecentEncounter(bv, 600) == 2)
+check("encounter too old", LL.RecentEncounter(bv, 5000) == nil)
+check("same boss later counts again", LL.AddBoss(bv, 1, "A", 100 + 3600) ~= nil)
+
+-- Prune
+local list = {}
+for i = 1, 25 do list[i] = { id = i } end
+LL.PruneEvenings(list, 20)
+check("prune keeps 20 newest", #list == 20 and list[1].id == 6 and list[20].id == 25)
+
+-- Awards close an open roll and delivered entries cannot be rolled
+local x = LL.AddItem(ev, { itemId = 8 }, 1500)
+LL.StartRoll(x, 1500, 20)
+LL.Award(x, "M", "disenchant", 1505, { keep = true })
+check("disenchant by master closes entry", x.state == "delivered" and x.rollEndsAt == nil)
+check("no roll on delivered", select(2, LL.StartRoll(x, 1510, 20)) == "delivered")
+
+print(string.format("\n%d failures", fails))
+if fails > 0 then
+  error(fails .. " test failures")
+end
