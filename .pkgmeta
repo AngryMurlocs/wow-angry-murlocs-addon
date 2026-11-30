@@ -5,6 +5,7 @@ manual-changelog:
   markup-type: markdown
 ignore:
   - .gitignore
+  - .gitattributes
   - README.md
   - AGENTS.md
   - CLAUDE.md

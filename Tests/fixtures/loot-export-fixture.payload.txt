@@ -1,0 +1,15 @@
+H|1|Grubb Steinfaust-1796061600|Grubb Steinfaust|1796076000|0.12.0
+R|1796061600|1796076000|Geschmolzener Kern
+B|663|Lucifron|1796062200
+I|Grubb Steinfaust-1796062260-1|18870|Helm der Lavawut|4|1796062260|663
+L|Grubb Steinfaust-1796062260-1|Mira Sturmklinge|87|1796062290|16866
+L|Grubb Steinfaust-1796062260-1|Tok Eisenzahn|42|1796062291|
+L|Grubb Steinfaust-1796062260-1|Jörn Äxtebrecher|87|1796062293|
+L|Grubb Steinfaust-1796062260-1|Mira Sturmklinge|95|1796062320|16866
+L|Grubb Steinfaust-1796062260-1|Jörn Äxtebrecher|12|1796062322|
+W|Grubb Steinfaust-1796062260-1|Mira Sturmklinge|1796062330|roll|95|16866|Helm des Wildherzens
+D|Grubb Steinfaust-1796062260-1|Mira Sturmklinge|1796062500|trade
+I|Grubb Steinfaust-1796062260-2|16800|Arkanistenstiefel|4|1796062260|663
+W|Grubb Steinfaust-1796062260-2|Tok Eisenzahn|1796062400|manual|||
+I|Grubb Steinfaust-1796063100-3|17010|Feuerkern|3|1796063100|
+W|Grubb Steinfaust-1796063100-3|Grubb Steinfaust|1796063110|bank|||
