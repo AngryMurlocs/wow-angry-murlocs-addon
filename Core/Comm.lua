@@ -606,6 +606,8 @@ local function DispatchLoot(tag, rest, sender)
     data, why = P.DecodeLMA(rest)
   elseif tag == "LMS" then
     data, why = P.DecodeLMS(rest)
+  elseif tag == "LME" then
+    data, why = P.DecodeLME(rest)
   elseif tag == "LMR" then
     data, why = P.DecodeLMR(rest)
   elseif tag == "LMW" then

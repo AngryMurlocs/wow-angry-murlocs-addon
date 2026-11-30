@@ -21,6 +21,9 @@ GR.LootLogic = LL
 
 LL.ROLL_SECONDS = 20
 LL.ROLL_GRACE = 1        -- chat lag after the countdown hits zero
+LL.COUNTDOWN_MIN = 5
+LL.COUNTDOWN_MAX = 120
+LL.COUNTDOWN_TICKS = { 10, 5 }  -- seconds left announced in raid chat
 LL.ROLL_MIN = 1
 LL.ROLL_MAX = 100
 LL.TRADE_WINDOW = 14400  -- bound raid loot can be traded for four hours (estimate when
@@ -159,13 +162,36 @@ end
 
 -- Rolls -------------------------------------------------------------------
 
--- eligible: list of names for a re-roll, nil = every raid member.
+-- Countdown length from the settings: whole seconds, COUNTDOWN_MIN..MAX.
+function LL.ClampCountdown(s)
+  s = tonumber(s)
+  if not s then return LL.ROLL_SECONDS end
+  s = math.floor(s + 0.5)
+  return math.max(LL.COUNTDOWN_MIN, math.min(LL.COUNTDOWN_MAX, s))
+end
+
+-- Which "seconds left" mark to announce now, if any: each tick once (done[tick]),
+-- only ticks shorter than the whole countdown, never at zero.
+function LL.CountdownTick(seconds, left, done)
+  if not left or left <= 0 then return nil end
+  for _, tick in ipairs(LL.COUNTDOWN_TICKS) do
+    if tick < (seconds or 0) and left <= tick and left > tick - 5 and not (done and done[tick]) then
+      return tick
+    end
+  end
+  return nil
+end
+
+-- seconds: countdown length; 0 = open roll that runs until the loot master
+-- ends it (rollEndsAt nil). eligible: names for a re-roll, nil = every raid member.
 function LL.StartRoll(e, now, seconds, eligible)
   if not e then return false, "no_entry" end
   if e.state == "delivered" then return false, "delivered" end
+  seconds = seconds or LL.ROLL_SECONDS
   e.round = (e.round or 0) + 1
   e.state = "rolling"
-  e.rollEndsAt = now + (seconds or LL.ROLL_SECONDS)
+  e.rollSeconds = seconds
+  e.rollEndsAt = seconds > 0 and (now + seconds) or nil
   e.eligible = eligible
   e.candidate = nil
   return true
@@ -185,7 +211,7 @@ function LL.AddRoll(e, player, roll, lo, hi, now, opts)
   opts = opts or {}
   local same = opts.same or DefaultSame
   if not e or e.state ~= "rolling" then return false, "not_rolling" end
-  if now > (e.rollEndsAt or 0) + LL.ROLL_GRACE then return false, "late" end
+  if e.rollEndsAt and now > e.rollEndsAt + LL.ROLL_GRACE then return false, "late" end
   if lo ~= LL.ROLL_MIN or hi ~= LL.ROLL_MAX then return false, "range" end
   roll = tonumber(roll)
   if not roll or roll < lo or roll > hi or math.floor(roll) ~= roll then return false, "range" end
@@ -426,7 +452,7 @@ end
 -- count as unverified.
 
 LL.SEQ_WINDOW = 16       -- slightly late sequence numbers still count, once
-LL.AUTHORITY_TAGS = { LMA = "leader", LMS = "authority", LMW = "authority" }
+LL.AUTHORITY_TAGS = { LMA = "leader", LMS = "authority", LME = "authority", LMW = "authority" }
 
 -- Next own sequence number: rises from the stored one (SavedVariables) and
 -- never falls below the wall clock, so it keeps rising even if the store is lost.
@@ -457,7 +483,7 @@ function LL.AcceptSeq(seqs, key, seq)
   return true
 end
 
--- tag: LMA / LMS / LMW; data: decoded message with `from` and `seq`.
+-- tag: LMA / LMS / LME / LMW; data: decoded message with `from` and `seq`.
 -- ctx: { sender (plain name or nil), same, senderIsLeader, senderIsAuthority, seqs, key }
 -- Returns true, or false + reason: unknown, unverified, spoofed, not_leader,
 -- not_authority, replay. The sequence number is used up only when all else fits.

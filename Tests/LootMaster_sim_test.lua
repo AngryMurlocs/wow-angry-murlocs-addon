@@ -82,6 +82,11 @@ local grubb, mira, tok, jorn = clients.Grubb, clients.Mira, clients.Tok, clients
 local LL = grubb.GR.LootLogic
 
 check("leader is loot master", grubb.LM:IsMaster() and not mira.LM:IsMaster())
+check("no countdown by default", not grubb.GR.db.loot.useCountdown)
+grubb.LM:Slash("countdown 500")
+check("countdown clamped and on", grubb.GR.db.loot.countdown == 120 and grubb.GR.db.loot.useCountdown == true)
+grubb.LM:Slash("countdown 20")
+check("countdown set", grubb.GR.db.loot.countdown == 20)
 
 -- Raiders hear the roll start on the RAID channel.
 local seen = {}
@@ -128,6 +133,16 @@ check("three valid rolls", #e.rolls == 3, #e.rolls)
 
 sim:Run(25)
 check("tie triggers re-roll", e.state == "rolling" and e.round == 2 and #e.eligible == 2)
+local function ChatCount(c, needle)
+  local n = 0
+  for _, m in ipairs(c.chat) do if m:find(needle, 1, true) then n = n + 1 end end
+  return n
+end
+check("countdown ticks at 10 and 5 s", ChatCount(grubb, "10 seconds left") == 1 and ChatCount(grubb, "5 seconds left") == 1)
+check("roll closed announced", ChatCount(grubb, "is closed") == 1)
+local lme = 0
+for _, s in ipairs(seen) do if s.tag == "LME" then lme = lme + 1 end end
+check("roll end broadcast", lme == 3, lme)
 local reroll = false
 for _, m in ipairs(grubb.chat) do if m:find("Tie for", 1, true) then reroll = true end end
 check("re-roll announced", reroll)
@@ -357,6 +372,58 @@ local g2 = sim:Reload(grubb)
 local scope2 = g2.GR.Util.GetScopeDB()
 check("sequence number kept after reload", g2.GR.db.loot.seq == seqBefore)
 check("survives reload", scope2.loot and scope2.loot.evenings[1].entries[1].state == "delivered")
+
+-- Open roll (default, no countdown): stays open until the loot master ends it.
+do
+  local g = g2
+  g.LM, g.chat = g.GR:GetModule("LootMaster"), {}
+  g.env.C_ChatInfo.SendChatMessage = function(msg, channel)
+    g.chat[#g.chat + 1] = channel .. ":" .. msg
+  end
+  g.LM:Slash("countdown off")
+  check("countdown off", g.GR.db.loot.useCountdown == false and g.GR.db.loot.countdown == 20)
+  local ev2 = g.LM:StartEvening()
+  g.LM._test.OnChatLoot("You receive loot: " .. HELM_LINK .. ".", "Grubb")
+  local o = ev2.entries[1]
+  local lms
+  g.GR:RegisterMessage("LOOT_WIRE", function() end)
+  mira.GR:RegisterMessage("LOOT_WIRE", function(_, tag, _, data)
+    if tag == "LMS" and data.entryId == o.id then lms = data end
+  end)
+  g.LM:StartRoll(o)
+  local last = g.chat[#g.chat]
+  check("open roll announced without seconds", last:find("^RAID_WARNING:Roll for") ~= nil
+    and last:find("loot master ends", 1, true) ~= nil and not last:find("seconds"), last)
+  sim:Run(1)
+  check("raiders get an open roll", lms and lms.endsAt == 0 and mira.LM._test.PopupEntry()
+    and mira.LM._test.PopupEntry().endsAt == 0)
+  sim:Run(300)
+  check("open roll still running", o.state == "rolling" and mira.LM._test.PopupEntry() ~= nil)
+  g.LM._test.OnSystemMessage("Mira rolls 64 (1-100)")
+  g.LM._test.OnSystemMessage("Tok rolls 12 (1-100)")
+  check("late rolls count in an open roll", #o.rolls == 2)
+  g.LM:EndRoll(o)
+  check("ending goes to confirm", o.state == "confirm" and o.candidate.player == "Mira")
+  check("end announced", g.chat[#g.chat - 0]:find("is closed", 1, true) ~= nil or g.chat[#g.chat - 1]:find("is closed", 1, true) ~= nil)
+  sim:Run(1)
+  check("raider popup closes on roll end", mira.LM._test.PopupEntry() == nil)
+  g.LM:EndRoll(o)
+  check("ending twice does nothing", o.state == "confirm")
+
+  -- Award, then change your mind: chat says who now gets it.
+  g.LM:Award(o, "Mira", "roll", 64)
+  g.LM:Award(o, "Tok", "manual")
+  check("re-assignment announced", g.chat[#g.chat]:find("now goes to Tok instead of Mira", 1, true) ~= nil, g.chat[#g.chat])
+
+  -- Forged roll end from a raider is dropped.
+  g.LM._test.OnChatLoot("You receive loot: |cffa335ee|Hitem:16802::::::::60:::::|h[Gürtel]|h|r.", "Grubb")
+  g.LM:StartRoll(ev2.entries[2])
+  sim:Run(2)
+  check("second open roll reached Mira", mira.LM._test.PopupEntry() ~= nil)
+  tok.GR.Comm:SendRaid(tok.GR.Protocol.EncodeLME("Tok", 1, ev2.entries[2].id))
+  sim:Run(1)
+  check("forged roll end ignored", mira.LM._test.PopupEntry() ~= nil and ev2.entries[2].state == "rolling")
+end
 
 print(string.format("\n%d failures", fails))
 if fails > 0 then

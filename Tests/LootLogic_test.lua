@@ -258,6 +258,40 @@ LL.Award(x, "M", "disenchant", 1505, { keep = true })
 check("disenchant by master closes entry", x.state == "delivered" and x.rollEndsAt == nil)
 check("no roll on delivered", select(2, LL.StartRoll(x, 1510, 20)) == "delivered")
 
+-- Open roll (no countdown) and countdown helpers.
+do
+  local o = { id = "o", state = "open", rolls = {}, awards = {}, deliveries = {} }
+  check("open roll starts", LL.StartRoll(o, 5000, 0) and o.state == "rolling" and o.rollEndsAt == nil)
+  check("open roll takes rolls much later", LL.AddRoll(o, "A", 50, 1, 100, 9000, {}))
+  check("open roll finishes on demand", LL.FinishRoll(o).kind == "winner" and o.state == "confirm")
+  local c = { id = "c", state = "open", rolls = {}, awards = {}, deliveries = {} }
+  LL.StartRoll(c, 5000, 30)
+  check("countdown roll has an end", c.rollEndsAt == 5030)
+
+  check("countdown default", LL.ClampCountdown(nil) == 20 and LL.ClampCountdown("x") == 20)
+  check("countdown clamped", LL.ClampCountdown(1) == 5 and LL.ClampCountdown(500) == 120
+    and LL.ClampCountdown(45) == 45 and LL.ClampCountdown(12.6) == 13)
+
+  local done = {}
+  check("no tick early", LL.CountdownTick(20, 15, done) == nil)
+  check("tick at 10", LL.CountdownTick(20, 10, done) == 10)
+  done[10] = true
+  check("tick 10 only once", LL.CountdownTick(20, 9, done) == nil)
+  check("tick at 5", LL.CountdownTick(20, 4.5, done) == 5)
+  done[5] = true
+  check("no tick after 5", LL.CountdownTick(20, 1, done) == nil)
+  check("no tick at zero", LL.CountdownTick(20, 0, {}) == nil)
+  check("short countdown skips 10", LL.CountdownTick(8, 7.5, {}) == nil and LL.CountdownTick(8, 5, {}) == 5)
+  check("10 s countdown: no tick at start", LL.CountdownTick(10, 10, {}) == nil)
+
+  local seqs = {}
+  local ctx = { sender = "Mira", seqs = seqs, key = "mira", senderIsAuthority = false }
+  check("roll end needs the loot master",
+    select(2, LL.CheckAuthorityMessage("LME", { from = "Mira", seq = 1 }, ctx)) == "not_authority")
+  ctx.senderIsAuthority = true
+  check("roll end from the loot master", LL.CheckAuthorityMessage("LME", { from = "Mira", seq = 1 }, ctx))
+end
+
 print(string.format("\n%d failures", fails))
 if fails > 0 then
   error(fails .. " test failures")

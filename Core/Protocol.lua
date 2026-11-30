@@ -230,15 +230,17 @@ end
 -- Authority messages carry the sender's own name (`from`, must equal the wire
 -- sender) and a sequence number that only rises per sender (replay guard).
 --   LMA|from|seq|master|t                                raid leader names the loot master ("" = leader)
---   LMS|from|seq|entryId|itemId|endsAt|seconds|eligible  roll started (eligible: "," list on a re-roll)
+--   LMS|from|seq|entryId|itemId|endsAt|seconds|eligible  roll started (eligible: "," list on a re-roll;
+--                                                        endsAt 0 / seconds 0 = open until LME)
+--   LME|from|seq|entryId                                 roll closed
 --   LMW|from|seq|entryId|winner|kind|roll                item awarded (roll 0 = none)
 -- From any raid member:
 --   LMR|entryId|equippedItemId                           item worn in that slot (0 = none)
 
 P.MAX_ENTRY = 80
 P.MAX_LOOT_MSG = 1024
-P.LOOT_TAGS = { LMA = true, LMS = true, LMR = true, LMW = true }
-P.LOOT_AUTHORITY_TAGS = { LMA = true, LMS = true, LMW = true }
+P.LOOT_TAGS = { LMA = true, LMS = true, LME = true, LMR = true, LMW = true }
+P.LOOT_AUTHORITY_TAGS = { LMA = true, LMS = true, LME = true, LMW = true }
 
 local function EntryId(s)
   if type(s) ~= "string" or s == "" or #s > P.MAX_ENTRY then return nil end
@@ -293,8 +295,8 @@ function P.DecodeLMS(rest)
     seq = seq,
     entryId = EntryId(p[3]),
     itemId = Int(p[4], 1, P.MAX_INT),
-    endsAt = Int(p[5], 1, P.MAX_INT),
-    seconds = Int(p[6], 1, 600),
+    endsAt = Int(p[5], 0, P.MAX_INT),
+    seconds = Int(p[6], 0, 600),
   }
   if not r.from or not r.seq or not r.entryId or not r.itemId or not r.endsAt or not r.seconds then
     return nil, "invalid"
@@ -307,6 +309,19 @@ function P.DecodeLMS(rest)
     end
     if #r.eligible > 40 then return nil, "bad_name" end
   end
+  return r
+end
+
+function P.EncodeLME(from, seq, entryId)
+  return Finish(string.format("LME|%s|%s", Head(from, seq), Clean(entryId, P.MAX_ENTRY)))
+end
+
+function P.DecodeLME(rest)
+  local p = SplitKeepEmpty(rest)
+  if #p ~= 3 then return nil, "field_count" end
+  local from, seq = ReadHead(p)
+  local r = { from = from, seq = seq, entryId = EntryId(p[3]) }
+  if not r.from or not r.seq or not r.entryId then return nil, "invalid" end
   return r
 end
 
