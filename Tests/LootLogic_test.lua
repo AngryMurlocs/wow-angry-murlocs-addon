@@ -150,6 +150,27 @@ check("recent encounter", LL.RecentEncounter(bv, 600) == 2)
 check("encounter too old", LL.RecentEncounter(bv, 5000) == nil)
 check("same boss later counts again", LL.AddBoss(bv, 1, "A", 100 + 3600) ~= nil)
 
+-- Officer-note gate
+check("tag anywhere, any case", LL.HasRLTag("Tank, [am:Rl] seit 2026") and LL.HasRLTag("[AM:RL]"))
+check("no tag", not LL.HasRLTag("AM:RL") and not LL.HasRLTag("") and not LL.HasRLTag(nil))
+local G = LL.GateDecision
+check("not leader -> role", select(2, G({ hasTag = true, anyTag = true, canViewNotes = true })) == "role")
+check("cannot read notes -> allowed as before", G({ isLeader = true, canViewNotes = false, anyTag = true })
+  and select(2, G({ isLeader = true, canViewNotes = false })) == "unverifiable")
+check("no tag in guild -> leader allowed", select(2, G({ isLeader = true, canViewNotes = true, anyTag = false })) == "open")
+check("gate active, leader tagged", select(2, G({ isLeader = true, canViewNotes = true, anyTag = true, hasTag = true })) == "tagged")
+check("gate active, leader untagged blocked", G({ isLeader = true, canViewNotes = true, anyTag = true }) == false)
+check("appointed untagged blocked", select(2, G({ isAppointed = true, canViewNotes = true, anyTag = true })) == "untagged")
+check("appointed tagged allowed", G({ isAppointed = true, canViewNotes = true, anyTag = true, hasTag = true }))
+check("appoint untagged refused", not LL.CanAppoint({ canViewNotes = true, anyTag = true, targetHasTag = false }))
+check("appoint tagged ok", LL.CanAppoint({ canViewNotes = true, anyTag = true, targetHasTag = true }))
+check("appoint anyone when gate off", LL.CanAppoint({ canViewNotes = true, anyTag = false })
+  and LL.CanAppoint({ canViewNotes = false, anyTag = true }))
+check("sender warning only for officers with active gate", LL.SenderWarning({ canViewNotes = true, anyTag = true })
+  and not LL.SenderWarning({ canViewNotes = true, anyTag = true, hasTag = true })
+  and not LL.SenderWarning({ canViewNotes = false, anyTag = true })
+  and not LL.SenderWarning({ canViewNotes = true, anyTag = false }))
+
 -- Prune
 local list = {}
 for i = 1, 25 do list[i] = { id = i } end

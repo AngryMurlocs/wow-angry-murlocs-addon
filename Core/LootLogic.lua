@@ -350,6 +350,50 @@ function LL.TradeWarnings(ev, now)
   return out
 end
 
+-- Officer-note gate ---------------------------------------------------------
+-- Officers mark who may run loot by putting [AM:RL] anywhere in the guild
+-- officer note (any case). The gate is active only when at least one member
+-- carries the tag; until then the raid leader alone decides, as before.
+
+LL.RL_TAG = "[am:rl]"
+
+function LL.HasRLTag(note)
+  if type(note) ~= "string" or note == "" then return false end
+  return note:lower():find(LL.RL_TAG, 1, true) ~= nil
+end
+
+-- o: { hasTag, anyTag, canViewNotes, isLeader, isAppointed }
+-- Returns allowed, reason:
+--   "role"         not raid leader / appointed loot master
+--   "unverifiable" this client cannot read officer notes: allowed as before
+--   "open"         no tag anywhere in the guild: allowed as before
+--   "tagged"       gate active and the player carries the tag
+--   "untagged"     gate active and the player has no tag
+function LL.GateDecision(o)
+  o = o or {}
+  if not (o.isLeader or o.isAppointed) then return false, "role" end
+  if not o.canViewNotes then return true, "unverifiable" end
+  if not o.anyTag then return true, "open" end
+  if o.hasTag then return true, "tagged" end
+  return false, "untagged"
+end
+
+-- Leader appoints someone: only a tagged member while the gate is readable and active.
+-- o: { targetHasTag, anyTag, canViewNotes }
+function LL.CanAppoint(o)
+  o = o or {}
+  if not o.canViewNotes or not o.anyTag then return true end
+  return o.targetHasTag and true or false
+end
+
+-- Officer clients check senders of loot master messages. Warn only; never block,
+-- because members who cannot read notes cannot check this anyway.
+-- o: { hasTag, anyTag, canViewNotes }
+function LL.SenderWarning(o)
+  o = o or {}
+  return (o.canViewNotes and o.anyTag and not o.hasTag) and true or false
+end
+
 -- Keeps the newest `max` evenings (list is oldest first).
 function LL.PruneEvenings(list, max)
   max = max or LL.MAX_EVENINGS
