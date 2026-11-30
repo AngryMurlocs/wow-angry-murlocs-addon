@@ -41,6 +41,14 @@ Die meisten Funktionen leben vom Austausch mit der Gilde. Je mehr Gildenmitglied
 - Tode und Level-ups in der Gilde erscheinen als Meldung im Murloc-Look. Sound, Größe, Dauer und Position sind einstellbar.
 - Meldungen warten, bis du aus dem Kampf bist, und erscheinen nacheinander statt übereinander.
 
+### Beute im Raid (Plündermeister)
+- `/am loot` öffnet das Beutefenster. Plündermeister ist die Raidleitung oder wen sie mit „Plündermeister…“ bestimmt.
+- Items aus dem Beutefenster und eigene Beute landen in der Liste (ab „rar“, einstellbar mit `/am loot quality 0-5`).
+- „Würfeln starten“ ruft per Raidwarnung zum Bedarfswurf auf (`/roll`, 1–100, 20 Sekunden). Wer das Addon hat, bekommt ein Fenster mit dem Item, dem eigenen getragenen Item und einem Würfel-Knopf. Bei Gleichstand würfeln nur die Gleichen neu.
+- Der Plündermeister bestätigt den Gewinner, wählt jemand anderen, weist manuell zu, entzaubert oder gibt das Item in die Gildenbank. Alles wird im Raidchat angesagt.
+- Übergabe per Plündermeister-Beute oder Handel („Jetzt geben“ legt das Item ins Handelsfenster, annehmen musst du selbst). Auch Handel ohne Knopf wird erkannt. Vor Ablauf der zwei Stunden Handelszeit kommt eine Warnung.
+- „String erstellen“ liefert den Text für murlocs.eu (Format: `docs/loot-export.md`). Die letzten 20 Abende bleiben gespeichert.
+
 ### Sprachen
 Deutsch und Englisch, je nach Spielsprache.
 
@@ -53,6 +61,7 @@ Deutsch und Englisch, je nach Spielsprache.
 | `/am wanted` | Wanted-Liste |
 | `/am prof` | Berufsliste |
 | `/am sync` | Gildendaten jetzt abgleichen |
+| `/am loot` | Beutefenster (Plündermeister); `/am loot master <Name>` bestimmt den Plündermeister, `/am loot quality 0-5` die Mindestqualität |
 | `/am map` | Kartenpins an/aus |
 | `/am share on` / `off` | Eigene Position teilen an/aus |
 | `/am prof share on` / `off` | Eigene Berufe teilen an/aus |
