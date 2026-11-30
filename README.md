@@ -42,7 +42,7 @@ Die meisten Funktionen leben vom Austausch mit der Gilde. Je mehr Gildenmitglied
 - Meldungen warten, bis du aus dem Kampf bist, und erscheinen nacheinander statt übereinander.
 
 ### Beute im Raid (Plündermeister)
-- `/am loot` öffnet das Beutefenster. Plündermeister ist die Raidleitung oder wen sie mit „Plündermeister…“ bestimmt.
+- `/am loot` öffnet das Beutefenster. Plündermeister ist die Raidleitung oder wen sie mit „Plündermeister…“ bestimmt. Offiziere können das mit `[AM:RL]` in der Offiziersnotiz auf bestimmte Spieler beschränken (siehe `docs/loot-master.md`).
 - Items aus dem Beutefenster und eigene Beute landen in der Liste (ab „rar“, einstellbar mit `/am loot quality 0-5`).
 - „Würfeln starten“ ruft per Raidwarnung zum Bedarfswurf auf (`/roll`, 1–100, 20 Sekunden). Wer das Addon hat, bekommt ein Fenster mit dem Item, dem eigenen getragenen Item und einem Würfel-Knopf. Bei Gleichstand würfeln nur die Gleichen neu.
 - Der Plündermeister bestätigt den Gewinner, wählt jemand anderen, weist manuell zu, entzaubert oder gibt das Item in die Gildenbank. Alles wird im Raidchat angesagt.

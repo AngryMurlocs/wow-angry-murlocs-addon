@@ -105,6 +105,10 @@ Nur im Spiel prüfbar. Build, Instanz und Ergebnis notieren.
 - [ ] Bosskill (`ENCOUNTER_END`) erscheint im Export als B-Zeile; Items danach tragen die Encounter-ID.
 - [ ] Raidleitung bestimmt über „Plündermeister…“ jemand anderen: alle Clients zeigen den neuen Namen; ein später beigetretener Raider erfährt ihn auch.
 - [ ] `/reload` mitten im Abend: Liste und Zustände bleiben; „String erstellen“ liefert denselben Inhalt. Der String lässt sich auf murlocs.eu einfügen.
+- [ ] **Offiziersnotiz `[AM:RL]`:** Offizier schreibt `[AM:RL]` (auch klein) in die Offiziersnotiz eines Spielers, Rest der Notiz bleibt. Raidleitung ohne Markierung (Rang mit „Offiziersnotiz ansehen“): „Abend starten“, „Würfeln starten“, „Plündermeister…“ gesperrt, Hinweis unten im Fenster. Mit Markierung: alles frei. Bestimmen eines Spielers ohne Markierung wird abgelehnt.
+- [ ] Raidleitung, deren Rang keine Offiziersnotizen lesen kann: alles wie vorher, Hinweis „Dein Rang kann keine Offiziersnotizen lesen …“.
+- [ ] Offizier im Raid, Plündermeister ohne Markierung: einmal die Warnung „X ist kein eingetragener Plündermeister.“, Würfelfenster kommt trotzdem. Normales Mitglied: keine Warnung.
+- [ ] Niemand in der Gilde hat `[AM:RL]`: Raidleitung entscheidet wie vorher. Neue Markierung wirkt nach Aktualisierung der Gildenliste (Fenster neu öffnen).
 - [ ] Namen im String: Format der Charakternamen (mit Leerzeichen / Bindestrich, ohne Realm) passt zu den Namen auf murlocs.eu.
 
 ## 13. UI-Redesign — Sichtprüfung (nur Client; Lua-Smoke deckt Layout nicht ab)
