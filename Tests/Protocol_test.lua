@@ -183,6 +183,28 @@ do
   check("flood capped at 3", accepted == P.RESPONDER_MAX_PENDING and P.PendingCount(st) == 3)
 end
 
+-- Loot master messages
+do
+  local eid = "Grubb Steinfaust-1796062260-1"
+  local a = P.DecodeLMA(Rest(P.EncodeLMA("Grubb Steinfaust", 5)))
+  check("LMA round trip", a and a.master == "Grubb Steinfaust" and a.t == 5)
+  check("LMA empty master = leader", P.DecodeLMA(Rest(P.EncodeLMA("", 5))).master == "")
+  local s = P.DecodeLMS(Rest(P.EncodeLMS(eid, 18870, 1796062300, 20)))
+  check("LMS round trip", s and s.entryId == eid and s.itemId == 18870 and s.endsAt == 1796062300
+    and s.seconds == 20 and s.eligible == nil)
+  s = P.DecodeLMS(Rest(P.EncodeLMS(eid, 18870, 1796062300, 20, { "Mira Sturmklinge", "Jörn,X" })))
+  check("LMS eligible list", s and #s.eligible == 2 and s.eligible[1] == "Mira Sturmklinge" and s.eligible[2] == "JörnX")
+  check("LMS bad item", P.DecodeLMS(eid .. "|0|1|20|") == nil)
+  local r = P.DecodeLMR(Rest(P.EncodeLMR(eid, 16866)))
+  check("LMR round trip", r and r.entryId == eid and r.itemId == 16866)
+  check("LMR none", P.DecodeLMR(Rest(P.EncodeLMR(eid, 0))).itemId == 0)
+  local w = P.DecodeLMW(Rest(P.EncodeLMW(eid, "Mira Sturmklinge", "roll", 95)))
+  check("LMW round trip", w and w.winner == "Mira Sturmklinge" and w.kind == "roll" and w.roll == 95)
+  check("LMW bad kind", P.DecodeLMW(eid .. "|Mira|greed|5") == nil)
+  check("LMW roll range", P.DecodeLMW(eid .. "|Mira|roll|101") == nil)
+  check("entry id too long", P.DecodeLMR(string.rep("x", 81) .. "|1") == nil)
+end
+
 print(string.format("\n%d failures", fails))
 if fails > 0 then
   error(fails .. " test failures")

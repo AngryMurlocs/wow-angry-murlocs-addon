@@ -29,7 +29,7 @@ function Q:Free(prio)
   return self.caps[prio] - #lane
 end
 
--- items: list of { payload, category, scopeKey?, operationId? } pushed atomically
+-- items: list of { payload, category, scopeKey?, operationId?, channel? } pushed atomically
 -- (fragments stay together). Optional meta is copied so PushFront / Purge keep it.
 -- The pos lane keeps only the newest position update.
 function Q:PushAll(prio, items, now)
@@ -61,6 +61,7 @@ function Q:PushAll(prio, items, now)
       enq = enq,
       scopeKey = it.scopeKey,
       operationId = it.operationId,
+      channel = it.channel,
     }
   end
   return true

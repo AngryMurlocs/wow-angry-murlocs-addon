@@ -166,11 +166,16 @@ local function SendResult(result)
   return result == 0 and "ok" or "failed"
 end
 
-local function RawSend(payload)
-  if not IsInGuild() then return "failed" end
+local function RawSend(payload, channel)
+  channel = channel or "GUILD"
+  if channel == "RAID" then
+    if not IsInRaid or not IsInRaid() then return "failed" end
+  elseif not IsInGuild() then
+    return "failed"
+  end
   if not C_ChatInfo or not C_ChatInfo.SendAddonMessage then return "failed" end
   if #payload > MAX_SEND then return "failed" end
-  local ok, result = pcall(C_ChatInfo.SendAddonMessage, GR.PREFIX, payload, "GUILD")
+  local ok, result = pcall(C_ChatInfo.SendAddonMessage, GR.PREFIX, payload, channel)
   if not ok then return "failed" end
   return SendResult(result)
 end
@@ -215,7 +220,8 @@ local function Drain()
     while item do
       -- Guild ops require a stamped scope that still matches the live key exactly.
       -- Nil stamp or nil/mismatched current key → drop (incl. queued fragments).
-      if item.scopeKey == nil or item.scopeKey ~= curScope then
+      -- Raid items (loot master) are not tied to a guild scope.
+      if item.channel ~= "RAID" and (item.scopeKey == nil or item.scopeKey ~= curScope) then
         FailOp(item.operationId, "scope_mismatch")
         if not item.operationId then
           Reject("scope_mismatch", item.prio)
@@ -241,7 +247,7 @@ local function Drain()
         item.payload = StripPosDeadFlag(item.payload)
       end
       lastSendAt = now
-      local status = RawSend(item.payload)
+      local status = RawSend(item.payload, item.channel)
       if status == "ok" then
         Count("sent_" .. item.prio)
         local d = Diag()
@@ -322,6 +328,7 @@ function Comm:Send(payload, prio, category, opts)
   category = category or "misc"
   opts = type(opts) == "table" and opts or nil
   if type(payload) ~= "string" or payload == "" then return false end
+  if opts and opts.channel == "RAID" then return Comm:SendRaidPayload(payload, prio, category) end
   if not IsInGuild or not IsInGuild() then return false end
   local curScope = U.GuildScopeKey and U.GuildScopeKey() or nil
   if not curScope then
@@ -379,6 +386,34 @@ function Comm:Send(payload, prio, category, opts)
 end
 
 Comm.SendFull = Comm.Send
+
+-- Loot master traffic goes to the RAID addon channel: raid members outside the
+-- guild still get it, and no guild scope is needed.
+function Comm:SendRaidPayload(payload, prio, category)
+  if type(payload) ~= "string" or payload == "" then return false end
+  if not IsInRaid or not IsInRaid() then return false end
+  if not C_ChatInfo or not C_ChatInfo.SendAddonMessage then return false end
+  local msgs = Fragment(payload)
+  if not msgs then
+    Reject("too_long", prio)
+    return false
+  end
+  local items = {}
+  for i = 1, #msgs do
+    items[i] = { payload = msgs[i], category = category or "loot", channel = "RAID" }
+  end
+  local ok, why = queue:PushAll(prio or "ctrl", items, U.Now())
+  if not ok then
+    Reject("queue_" .. tostring(why), prio)
+    return false
+  end
+  EnsureDrain()
+  return true
+end
+
+function Comm:SendRaid(payload)
+  return Comm:SendRaidPayload(payload, "ctrl", "loot")
+end
 
 function Comm:QueueSize(prio)
   return queue:Size(prio)
@@ -561,7 +596,33 @@ local function DispatchV2(tag, rest, sender)
   GR:SendMessage("WANTED_V2", tag, sender, data)
 end
 
-local function DispatchParsed(tag, rest, sender)
+local function DispatchLoot(tag, rest, sender)
+  local data, why
+  if tag == "LMA" then
+    data, why = P.DecodeLMA(rest)
+  elseif tag == "LMS" then
+    data, why = P.DecodeLMS(rest)
+  elseif tag == "LMR" then
+    data, why = P.DecodeLMR(rest)
+  elseif tag == "LMW" then
+    data, why = P.DecodeLMW(rest)
+  end
+  if not data then
+    Reject("invalid", tag .. " " .. tostring(why) .. " " .. tostring(sender))
+    return
+  end
+  Count("recv_" .. tag)
+  GR:SendMessage("LOOT_WIRE", tag, sender, data)
+end
+
+local function DispatchParsed(tag, rest, sender, channel)
+  -- Loot tags only on the raid channel, and the raid channel only for loot.
+  if channel == "RAID" or P.LOOT_TAGS[tag] then
+    if channel == "RAID" and P.LOOT_TAGS[tag] then
+      DispatchLoot(tag, rest, sender)
+    end
+    return
+  end
   if V2_TAGS[tag] then
     DispatchV2(tag, rest, sender)
     return
@@ -778,7 +839,7 @@ local function DispatchParsed(tag, rest, sender)
   -- Unknown tags (incl. legacy MAIN/CRAFT) ignored for mixed clients
 end
 
-local function HandleMessage(message, sender)
+local function HandleMessage(message, sender, channel)
   local tag, rest = message:match("^([^|]+)|?(.*)$")
   if not tag then return end
   tag = tag:upper()
@@ -802,7 +863,7 @@ local function HandleMessage(message, sender)
     end
     if not i or not n or id == "" or n < 1 or n > 99 or i < 1 or i > n then return end
     local now = U.Now()
-    local key = sender .. "::" .. id
+    local key = (channel or "") .. ":" .. sender .. "::" .. id
     local buf = fragBuf[key]
     if not buf or buf.n ~= n or (now - buf.t) > FRAG_TTL then
       buf = { n = n, t = now, parts = {}, count = 0 }
@@ -825,19 +886,38 @@ local function HandleMessage(message, sender)
         full[k] = buf.parts[k]
       end
       fragBuf[key] = nil
-      HandleMessage(table.concat(full), sender)
+      HandleMessage(table.concat(full), sender, channel)
     end
     return
   end
 
-  if V2_TAGS[tag] and peers[sender] then
+  if channel ~= "RAID" and V2_TAGS[tag] and peers[sender] then
     peers[sender].v2 = true
   end
-  DispatchParsed(tag, rest or "", sender)
+  DispatchParsed(tag, rest or "", sender, channel)
+end
+
+local function OnRaidAddonMessage(message, sender)
+  if not IsInRaid or not IsInRaid() then return end
+  if type(message) ~= "string" or message == "" or #message > MAX_RECV then return end
+  sender = U.NormalizeName(sender)
+  if not sender or U.IsSelfName(sender) then return end
+  local now = U.Now()
+  Sweep(now)
+  if not AllowSender(sender, now) then
+    Reject("rate", sender)
+    return
+  end
+  Count("recv_raid")
+  HandleMessage(message, sender, "RAID")
 end
 
 function Comm:OnAddonMessage(prefix, message, channel, sender)
   if prefix ~= GR.PREFIX and prefix ~= GR.PREFIX_NEW then return end
+  if channel == "RAID" then
+    OnRaidAddonMessage(message, sender)
+    return
+  end
   if channel ~= "GUILD" then return end
   if not IsInGuild or not IsInGuild() then return end
   -- No active guild scope (club pending / left): ignore all guild wire traffic.
@@ -860,7 +940,7 @@ function Comm:OnAddonMessage(prefix, message, channel, sender)
   peer.t = U.WallTime()
   Count("recv")
 
-  HandleMessage(message, sender)
+  HandleMessage(message, sender, "GUILD")
 end
 
 -- Drop all outbound traffic and peer state when the player leaves a guild.
