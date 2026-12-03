@@ -106,7 +106,7 @@ local function ApplyToastLayout(f)
   local c = Cfg()
   U.ApplyPoint(f, c.point, DefaultPoint)
   if GR.ToastQueue and GR.ToastQueue.ResetDodge then GR.ToastQueue.ResetDodge(f) end
-  f:SetScale(U.Clamp(tonumber(c.scale) or 1, 0.6, 1.6))
+  f:SetScale(U.Clamp(tonumber(c.scale) or 1, 0.1, 1.6))
   if f.hint then
     f.hint:SetShown(layoutEdit or not c.locked)
   end

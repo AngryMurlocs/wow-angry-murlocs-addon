@@ -1220,7 +1220,7 @@ function Options:AttachPanel(parent)
     end
     RefreshToastStyleBtns()
 
-    H.Slider("OPT_SCALE", 0.6, 1.6, 0.1, function()
+    H.Slider("OPT_SCALE", 0.1, 1.6, 0.1, function()
       return cfgFn().scale or 1
     end, function(v)
       cfgFn().scale = v
