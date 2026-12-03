@@ -7,6 +7,7 @@ local function check(name, cond, extra)
   if cond then print("OK  " .. name) else fails = fails + 1 print("FAIL " .. name .. (extra and (" " .. tostring(extra)) or "")) end
 end
 
+local lastScale
 local function NewFrame()
   local f = Sim.Stub()
   f._shown = false
@@ -18,7 +19,11 @@ local function NewFrame()
   f.SetText = function(self, t) self._text = t or "" end
   f.GetText = function(self) return self._text or "" end
   f.SetAlpha = function() end
-  f.SetScale = function() end
+  f.SetScale = function(self, s)
+    self._scale = s
+    lastScale = s
+  end
+  f.GetScale = function(self) return self._scale or 1 end
   f.SetSize = function() end
   f.SetPoint = function() end
   f.ClearAllPoints = function() end
@@ -85,6 +90,18 @@ check("death point unchanged", bob.GR.db.death.point and bob.GR.db.death.point[5
 lvl:ResetAppearance()
 check("appearance keeps locked", bob.GR.db.levelUp.locked == true)
 check("appearance resets scale", bob.GR.db.levelUp.scale == 1)
+
+-- 10% must reach SetScale (catches leftover 0.6 clamps). Options slider min is client-checked.
+do
+  bob.GR.db.levelUp.scale = 0.1
+  lastScale = nil
+  lvl:Preview()
+  check("lvl toast SetScale(0.1)", lastScale == 0.1, lastScale)
+  bob.GR.db.death.scale = 0.1
+  lastScale = nil
+  death:Preview()
+  check("death toast SetScale(0.1)", lastScale == 0.1, lastScale)
+end
 
 -- Reset while a toast is showing must free the shared queue for the next item.
 do

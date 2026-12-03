@@ -1,5 +1,9 @@
 # AngryMurlocs Changelog
 
+## 0.12.1
+
+- Level-up and death toasts can be scaled down to 10%
+
 ## 0.12.0
 
 - New loot master window (`/am loot`): start need rolls, see every roll live, confirm the winner or pick someone else, or assign, disenchant or send items to the guild bank
