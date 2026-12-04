@@ -1,5 +1,10 @@
 # AngryMurlocs Changelog
 
+## Unreleased
+
+- Profession recipes show the crafted item tooltip on hover, and material needs use your bag counts with alternatives and combined totals
+- Enchant recipe hovers show the real spell effect and numbers from the game (not just the name)
+
 ## 0.12.1
 
 - Level-up and death toasts can be scaled down to 10%

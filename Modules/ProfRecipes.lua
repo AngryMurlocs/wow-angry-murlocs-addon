@@ -525,10 +525,80 @@ function ProfRecipes.GetStatus(playerName, profKey)
   return "partial"
 end
 
+local function ReagentHasSlotShape(r)
+  if type(r) ~= "table" then return false end
+  if tonumber(r.slotId) then return true end
+  if type(r.alts) == "table" and #r.alts > 0 then return true end
+  return false
+end
+
+local function ReagentsHaveSlotShape(reagents)
+  if type(reagents) ~= "table" or #reagents == 0 then return false end
+  for i = 1, #reagents do
+    if ReagentHasSlotShape(reagents[i]) then return true end
+  end
+  return false
+end
+
+local function CopyAlt(a)
+  if type(a) ~= "table" then return nil end
+  return { itemID = tonumber(a.itemID), name = a.name }
+end
+
+local function CopyReagent(r)
+  if type(r) ~= "table" then return nil end
+  local alts
+  if type(r.alts) == "table" then
+    alts = {}
+    for i = 1, #r.alts do
+      local c = CopyAlt(r.alts[i])
+      if c and c.itemID then alts[#alts + 1] = c end
+    end
+  end
+  return {
+    itemID = tonumber(r.itemID),
+    qty = tonumber(r.qty),
+    name = r.name,
+    slotId = tonumber(r.slotId),
+    alts = alts,
+    incomplete = r.incomplete and true or nil,
+  }
+end
+
+local function CopyReagentList(reagents)
+  if type(reagents) ~= "table" then return nil end
+  local out = {}
+  for i = 1, #reagents do
+    out[i] = CopyReagent(reagents[i]) or {}
+  end
+  return out
+end
+
+-- Legacy flat SV: reagentsResolved without matsConfirmed / slot shape → provisional.
+local function NormalizeMetaMatsFlags(meta)
+  if type(meta) ~= "table" then return meta end
+  if meta.matsConfirmed == true or meta.matsConfirmed == false then
+    return meta
+  end
+  if meta.reagentsResolved == true then
+    if type(meta.reagents) == "table" and #meta.reagents == 0 then
+      meta.matsConfirmed = true
+    elseif ReagentsHaveSlotShape(meta.reagents) then
+      meta.matsConfirmed = true
+    else
+      meta.matsConfirmed = false
+      meta.matsProvisional = true
+    end
+  end
+  return meta
+end
+
 function ProfRecipes.GetMeta(recipeId)
   local meta = EnsureMetaDB()
   if not meta then return nil end
-  return meta[tonumber(recipeId)]
+  local m = meta[tonumber(recipeId)]
+  if m then NormalizeMetaMatsFlags(m) end
+  return m
 end
 
 local function PickMetaField(new, old)
@@ -540,32 +610,82 @@ local function PickMetaField(new, old)
   return new
 end
 
+function ProfRecipes.IsMatsConfirmed(meta)
+  if type(meta) ~= "table" then return false end
+  NormalizeMetaMatsFlags(meta)
+  return meta.matsConfirmed == true
+end
+
+function ProfRecipes.IsMatsProvisional(meta)
+  if type(meta) ~= "table" then return false end
+  NormalizeMetaMatsFlags(meta)
+  if meta.matsConfirmed == true then return false end
+  if meta.matsProvisional == true then return true end
+  if type(meta.reagents) == "table" and #meta.reagents > 0 then return true end
+  return false
+end
+
+-- source: "local" (validated scan) | "peer" | nil (generic / name cache)
 function ProfRecipes.StoreMeta(recipeId, info)
   local meta = EnsureMetaDB()
   if not meta or not recipeId or type(info) ~= "table" then return end
   recipeId = tonumber(recipeId)
   if not recipeId then return end
   local prev = meta[recipeId] or {}
+  NormalizeMetaMatsFlags(prev)
+
+  local source = info.source
+  local incomingConfirmed = info.matsConfirmed == true or info.reagentsResolved == true
+  local incomingProvisional = info.matsProvisional == true
+    or info.matsConfirmed == false
+    or (info.reagentsResolved == false)
+
+  -- Peer provisional must not overwrite confirmed local/peer mats.
+  local blockPeerReagents = source == "peer" and incomingProvisional and prev.matsConfirmed == true
+
   local reagents = info.reagents
-  if type(reagents) == "table" and #reagents == 0 and type(prev.reagents) == "table" and #prev.reagents > 0
-      and info.reagentsResolved ~= true then
+  if blockPeerReagents then
+    reagents = prev.reagents
+  elseif type(reagents) == "table" and #reagents == 0 and type(prev.reagents) == "table" and #prev.reagents > 0
+      and not incomingConfirmed then
     reagents = prev.reagents
   elseif reagents == nil then
     reagents = prev.reagents
+  elseif type(reagents) == "table" then
+    reagents = CopyReagentList(reagents)
   end
-  local reagentsResolved = prev.reagentsResolved == true
-  if info.reagentsResolved == true then
-    reagentsResolved = true
-  elseif info.reagentsResolved == false then
-    -- explicit false only if we never confirmed before
-    if not reagentsResolved then
-      reagentsResolved = false
+
+  local matsConfirmed = prev.matsConfirmed == true
+  local matsProvisional = prev.matsProvisional == true
+  if blockPeerReagents then
+    -- keep previous confirmation
+  elseif source == "local" and incomingConfirmed then
+    matsConfirmed = true
+    matsProvisional = false
+  elseif source == "local" and incomingProvisional then
+    matsConfirmed = false
+    matsProvisional = true
+  elseif source == "peer" and incomingConfirmed then
+    matsConfirmed = true
+    matsProvisional = false
+  elseif source == "peer" and incomingProvisional then
+    if not matsConfirmed then
+      matsConfirmed = false
+      matsProvisional = true
+    end
+  elseif incomingConfirmed then
+    matsConfirmed = true
+    matsProvisional = false
+  elseif incomingProvisional then
+    if not matsConfirmed then
+      matsConfirmed = false
+      matsProvisional = true
     end
   end
-  -- Non-empty reagent list from any source confirms materials.
-  if type(reagents) == "table" and #reagents > 0 then
-    reagentsResolved = true
-  end
+
+  -- reagentsResolved mirrors matsConfirmed for older call sites / wire fingerprints.
+  local reagentsResolved = matsConfirmed and true or nil
+
   local categoryId = info.categoryId
   if categoryId ~= nil then
     categoryId = tonumber(categoryId)
@@ -581,7 +701,9 @@ function ProfRecipes.StoreMeta(recipeId, info)
     outputItemID = info.outputItemID ~= nil and info.outputItemID or prev.outputItemID,
     recipeType = PickMetaField(info.recipeType, prev.recipeType),
     reagents = reagents,
-    reagentsResolved = reagentsResolved and true or nil,
+    reagentsResolved = reagentsResolved,
+    matsConfirmed = matsConfirmed and true or false,
+    matsProvisional = (not matsConfirmed and matsProvisional) and true or nil,
     hyperlink = PickMetaField(info.hyperlink, prev.hyperlink),
     isEnchant = info.isEnchant ~= nil and info.isEnchant or prev.isEnchant,
     locale = PickMetaField(info.locale, prev.locale),
@@ -590,12 +712,207 @@ function ProfRecipes.StoreMeta(recipeId, info)
   }
 end
 
--- Local completeness: name + confirmed reagents (empty OK only with reagentsResolved).
+-- Complete: name + confirmed mats (empty OK only when matsConfirmed).
 function ProfRecipes.IsMetaComplete(meta)
   if type(meta) ~= "table" then return false end
   if not meta.name or meta.name == "" then return false end
-  if meta.reagentsResolved ~= true then return false end
+  return ProfRecipes.IsMatsConfirmed(meta)
+end
+
+-- Desired-amount label for fixed yield; crafts label for range/unknown.
+function ProfRecipes.QtyLabelKey(qtyMin, qtyMax)
+  qtyMin = tonumber(qtyMin)
+  qtyMax = tonumber(qtyMax)
+  if qtyMin and qtyMax and qtyMin > 0 and qtyMin == qtyMax then
+    return "PROF_RECIPE_QTY"
+  end
+  return "PROF_RECIPE_CRAFTS"
+end
+
+function ProfRecipes.IsItemHyperlink(link)
+  return type(link) == "string" and link:find("|Hitem:", 1, true) ~= nil
+end
+
+function ProfRecipes.IsEnchantRecipe(meta)
+  if type(meta) ~= "table" then return false end
+  if meta.isEnchant == true then return true end
+  local rt = meta.recipeType
+  return rt == 3 or rt == "Enchant"
+end
+
+function ProfRecipes.HasCraftedItem(meta)
+  if type(meta) ~= "table" then return false end
+  if ProfRecipes.IsItemHyperlink(meta.hyperlink) then return true end
+  local id = tonumber(meta.outputItemID)
+  return id ~= nil and id > 0
+end
+
+local hoverActive = nil
+local hoverGen = 0
+local spellLoadRequestCount = 0
+local spellHoverEventFrame = nil
+
+function ProfRecipes.GetSpellLoadRequestCount()
+  return spellLoadRequestCount
+end
+
+function ProfRecipes.ResetSpellLoadRequestCount()
+  spellLoadRequestCount = 0
+end
+
+-- opts: owner, appendLines, recipeId, selections
+function ProfRecipes.BeginHover(kind, key, opts)
+  opts = opts or {}
+  hoverGen = hoverGen + 1
+  hoverActive = {
+    gen = hoverGen,
+    kind = kind,
+    key = tostring(key or ""),
+    owner = opts.owner,
+    appendLines = opts.appendLines,
+    recipeId = tonumber(opts.recipeId) or tonumber(key),
+    selections = opts.selections,
+    dataInstanceID = nil,
+    loadRequested = false,
+  }
+  return hoverGen
+end
+
+function ProfRecipes.EndHover(gen)
+  if hoverActive and hoverActive.gen == gen then
+    hoverActive = nil
+  end
+end
+
+function ProfRecipes.ClearHover()
+  hoverActive = nil
+end
+
+function ProfRecipes.HoverMatches(gen, kind, key)
+  return hoverActive ~= nil
+    and hoverActive.gen == gen
+    and hoverActive.kind == kind
+    and hoverActive.key == tostring(key or "")
+end
+
+local function HoverStillValid(h)
+  return h ~= nil and hoverActive == h and hoverActive.gen == h.gen
+end
+
+local function AppendTooltipLines(lines)
+  if type(lines) ~= "table" or not GameTooltip then return end
+  local seen = {}
+  local n = GameTooltip.NumLines and GameTooltip:NumLines() or 0
+  for i = 1, n do
+    local fs = _G["GameTooltipTextLeft" .. i]
+    local t = fs and fs.GetText and fs:GetText()
+    if type(t) == "string" and t ~= "" then seen[t] = true end
+  end
+  for i = 1, #lines do
+    local line = lines[i]
+    if type(line) == "string" and line ~= "" and not seen[line] then
+      GameTooltip:AddLine(line, 0.8, 0.8, 0.8, true)
+      seen[line] = true
+    end
+  end
+end
+
+local function TooltipLineTexts()
+  local out = {}
+  if not GameTooltip or not GameTooltip.NumLines then return out end
+  local n = GameTooltip:NumLines() or 0
+  for i = 1, n do
+    local fs = _G["GameTooltipTextLeft" .. i]
+    local t = fs and fs.GetText and fs:GetText()
+    if type(t) == "string" and t ~= "" then out[#out + 1] = t end
+  end
+  return out
+end
+
+local function TooltipContainsText(needle)
+  if type(needle) ~= "string" or needle == "" then return false end
+  local lines = TooltipLineTexts()
+  for i = 1, #lines do
+    if lines[i] == needle or lines[i]:find(needle, 1, true) then return true end
+  end
+  return false
+end
+
+local function GetSpellDescriptionText(spellId)
+  spellId = tonumber(spellId)
+  if not spellId then return nil end
+  local cSpell = _G.C_Spell
+  if type(cSpell) == "table" and type(cSpell.GetSpellDescription) == "function" then
+    local ok, desc = pcall(cSpell.GetSpellDescription, spellId)
+    if ok and type(desc) == "string" and desc ~= "" then return desc end
+  end
+  return nil
+end
+
+local function CaptureTooltipDataInstanceID()
+  if not GameTooltip then return nil end
+  if type(GameTooltip.GetPrimaryTooltipData) == "function" then
+    local ok, data = pcall(GameTooltip.GetPrimaryTooltipData, GameTooltip)
+    if ok and type(data) == "table" then return data.dataInstanceID end
+  end
+  if type(GameTooltip.GetTooltipData) == "function" then
+    local ok, data = pcall(GameTooltip.GetTooltipData, GameTooltip)
+    if ok and type(data) == "table" then return data.dataInstanceID end
+  end
+  return nil
+end
+
+local function RequestSpellLoadOnce(spellId)
+  spellId = tonumber(spellId)
+  local h = hoverActive
+  if not spellId or not h then return false end
+  if h.loadRequested then return false end
+  local cSpell = _G.C_Spell
+  if type(cSpell) ~= "table" or type(cSpell.RequestLoadSpellData) ~= "function" then
+    return false
+  end
+  -- Mark before call so an immediate result cannot double-request.
+  h.loadRequested = true
+  spellLoadRequestCount = spellLoadRequestCount + 1
+  pcall(cSpell.RequestLoadSpellData, spellId)
   return true
+end
+
+local RedrawSpellHover -- forward decl
+
+local function EnsureSpellHoverEvents()
+  if spellHoverEventFrame then return end
+  local f = CreateFrame("Frame")
+  spellHoverEventFrame = f
+  local onEvent = function(_, event, a1, a2)
+    local h = hoverActive
+    if not h or h.kind ~= "recipe" then return end
+    if event == "SPELL_DATA_LOAD_RESULT" then
+      local spellID, success = tonumber(a1), a2
+      if not success then return end
+      if spellID ~= tonumber(h.recipeId) then return end
+      if not HoverStillValid(h) then return end
+      if h.owner and GameTooltip and GameTooltip.GetOwner and GameTooltip:GetOwner() ~= h.owner then
+        return
+      end
+      RedrawSpellHover(h)
+    elseif event == "TOOLTIP_DATA_UPDATE" then
+      local dataInstanceID = a1
+      if h.dataInstanceID == nil or dataInstanceID == nil then return end
+      if dataInstanceID ~= h.dataInstanceID then return end
+      if not HoverStillValid(h) then return end
+      RedrawSpellHover(h)
+    end
+  end
+  f:SetScript("OnEvent", onEvent)
+  ProfRecipes._spellHoverOnEvent = onEvent
+  if U.SafeRegisterEvent then
+    U.SafeRegisterEvent(f, "SPELL_DATA_LOAD_RESULT")
+    U.SafeRegisterEvent(f, "TOOLTIP_DATA_UPDATE")
+  else
+    pcall(function() f:RegisterEvent("SPELL_DATA_LOAD_RESULT") end)
+    pcall(function() f:RegisterEvent("TOOLTIP_DATA_UPDATE") end)
+  end
 end
 
 -- Content fingerprint for send dedup (excludes scanAt).
@@ -710,6 +1027,7 @@ function ProfRecipes.ResolveItemName(itemID, knownName)
 end
 
 -- Persist resolved reagent names into recipeMeta so later opens skip placeholders.
+-- Preserves slotId / alts / flags; only fills missing names.
 function ProfRecipes.CacheReagentName(recipeId, itemID, name)
   recipeId = tonumber(recipeId)
   itemID = tonumber(itemID)
@@ -719,15 +1037,19 @@ function ProfRecipes.CacheReagentName(recipeId, itemID, name)
   local changed = false
   local reagents = {}
   for i = 1, #meta.reagents do
-    local r = meta.reagents[i]
-    local copy = {
-      itemID = r and r.itemID,
-      qty = r and r.qty,
-      name = r and r.name,
-    }
+    local copy = CopyReagent(meta.reagents[i]) or {}
     if tonumber(copy.itemID) == itemID and (not copy.name or copy.name == "") then
       copy.name = name
       changed = true
+    end
+    if type(copy.alts) == "table" then
+      for j = 1, #copy.alts do
+        local a = copy.alts[j]
+        if a and tonumber(a.itemID) == itemID and (not a.name or a.name == "") then
+          a.name = name
+          changed = true
+        end
+      end
     end
     reagents[i] = copy
   end
@@ -736,11 +1058,86 @@ function ProfRecipes.CacheReagentName(recipeId, itemID, name)
   end
 end
 
+-- True when slot has multiple alts and no valid selection yet.
+function ProfRecipes.SlotNeedsSelection(r, selections)
+  if type(r) ~= "table" then return false end
+  local alts = r.alts
+  if type(alts) ~= "table" or #alts <= 1 then return false end
+  local sid = tonumber(r.slotId)
+  local pick = sid and selections and tonumber(selections[sid])
+  if not pick then return true end
+  for i = 1, #alts do
+    if tonumber(alts[i].itemID) == pick then return false end
+  end
+  return true
+end
+
+function ProfRecipes.ResolveSlotItemID(r, selections)
+  if type(r) ~= "table" then return nil end
+  local alts = r.alts
+  local sid = tonumber(r.slotId)
+  local pick = sid and selections and tonumber(selections[sid])
+  if pick and type(alts) == "table" then
+    for i = 1, #alts do
+      if tonumber(alts[i].itemID) == pick then return pick, alts[i].name end
+    end
+  end
+  if type(alts) == "table" and #alts > 1 then
+    return nil, nil -- multi-alt, unselected
+  end
+  local itemID = tonumber(r.itemID)
+  if itemID then
+    local name = r.name
+    if type(alts) == "table" and alts[1] then
+      name = name or alts[1].name
+    end
+    return itemID, name
+  end
+  if type(alts) == "table" and alts[1] then
+    return tonumber(alts[1].itemID), alts[1].name
+  end
+  return nil, nil
+end
+
+-- Drop session picks that are no longer valid for current reagents.
+function ProfRecipes.SanitizeMatSelections(reagents, selections)
+  if type(selections) ~= "table" then return {} end
+  local out = {}
+  if type(reagents) ~= "table" then return out end
+  local bySlot = {}
+  for i = 1, #reagents do
+    local r = reagents[i]
+    local sid = tonumber(r and r.slotId)
+    if sid then bySlot[sid] = r end
+  end
+  for sid, itemID in pairs(selections) do
+    sid = tonumber(sid)
+    itemID = tonumber(itemID)
+    local r = sid and bySlot[sid]
+    if r and itemID and not ProfRecipes.SlotNeedsSelection(
+      { slotId = sid, alts = r.alts, itemID = r.itemID },
+      { [sid] = itemID }
+    ) then
+      -- valid if pick is in alts or single-item slot
+      local ok = false
+      if type(r.alts) == "table" then
+        for i = 1, #r.alts do
+          if tonumber(r.alts[i].itemID) == itemID then ok = true break end
+        end
+      elseif tonumber(r.itemID) == itemID then
+        ok = true
+      end
+      if ok then out[sid] = itemID end
+    end
+  end
+  return out
+end
+
 -- need/bag/missing rows for UI + short missing summary.
--- reagents: { { itemID=, qty=, name?= }, ... }; crafts = craft count multiplier.
+-- Aggregates identical itemIDs across slots; selections map dataSlotIndex → itemID.
 -- bag nil = unknown inventory (never treat as 0 for "all mats present").
--- Returns rows, missingTotal, firstMissingName, firstMissingQty, allKnown, anyUnknown
-function ProfRecipes.ComputeMaterialRows(reagents, crafts, getCountFn)
+-- Returns rows, missingTotal, firstMissingName, firstMissingQty, allKnown, anyUnknown, selectionPending
+function ProfRecipes.ComputeMaterialRows(reagents, crafts, getCountFn, selections)
   crafts = math.max(1, math.floor(tonumber(crafts) or 1))
   getCountFn = getCountFn or ProfRecipes.GetBagCount
   local rows = {}
@@ -749,17 +1146,53 @@ function ProfRecipes.ComputeMaterialRows(reagents, crafts, getCountFn)
   local firstMissingQty
   local allKnown = true
   local anyUnknown = false
+  local selectionPending = false
   if type(reagents) ~= "table" then
-    return rows, missingTotal, nil, nil, true, false
+    return rows, missingTotal, nil, nil, true, false, false
   end
+
+  local agg = {} -- itemID -> { qty, name, slotIds }
+  local order = {}
   for i = 1, #reagents do
     local r = reagents[i]
-    local itemID = tonumber(r and r.itemID)
-    local per = tonumber(r and r.qty)
-    local needKnown = per ~= nil and per >= 0 and itemID ~= nil
-    local need = needKnown and (per * crafts) or nil
+    if ProfRecipes.SlotNeedsSelection(r, selections) then
+      selectionPending = true
+      allKnown = false
+      anyUnknown = true
+    else
+      local itemID, knownName = ProfRecipes.ResolveSlotItemID(r, selections)
+      local per = tonumber(r and r.qty)
+      if r and r.incomplete then
+        allKnown = false
+        anyUnknown = true
+      elseif not itemID or per == nil or per < 0 then
+        allKnown = false
+        anyUnknown = true
+      else
+        local e = agg[itemID]
+        if not e then
+          e = { itemID = itemID, qty = 0, name = knownName }
+          agg[itemID] = e
+          order[#order + 1] = itemID
+        else
+          if (not e.name or e.name == "") and knownName then e.name = knownName end
+        end
+        e.qty = e.qty + per
+      end
+    end
+  end
+
+  if selectionPending then
+    -- Still list chosen/default singles for display, but summary stays incomplete.
+  end
+
+  for oi = 1, #order do
+    local itemID = order[oi]
+    local e = agg[itemID]
+    local per = e.qty
+    local need = per * crafts
     local bag = nil
-    if itemID and getCountFn then
+    if getCountFn then
       local raw = getCountFn(itemID)
       if raw == nil then
         bag = nil
@@ -767,26 +1200,25 @@ function ProfRecipes.ComputeMaterialRows(reagents, crafts, getCountFn)
         bag = tonumber(raw)
         if bag and bag < 0 then bag = 0 end
       end
-    elseif not itemID then
-      bag = nil
     end
-    if not needKnown or bag == nil then
+    if bag == nil then
       allKnown = false
       anyUnknown = true
     end
     local missing = nil
-    if needKnown and bag ~= nil then
+    if bag ~= nil then
       missing = need - bag
       if missing < 0 then missing = 0 end
     end
-    local name = select(1, ProfRecipes.ResolveItemName(itemID, r and r.name))
+    local name = select(1, ProfRecipes.ResolveItemName(itemID, e.name))
     rows[#rows + 1] = {
       itemID = itemID,
       need = need,
       bag = bag,
       missing = missing,
       name = name,
-      unknown = (not needKnown) or (bag == nil),
+      unknown = bag == nil,
+      selectionPending = selectionPending,
     }
     if missing and missing > 0 then
       missingTotal = missingTotal + missing
@@ -796,7 +1228,213 @@ function ProfRecipes.ComputeMaterialRows(reagents, crafts, getCountFn)
       end
     end
   end
-  return rows, missingTotal, firstMissingName, firstMissingQty, allKnown, anyUnknown
+  if selectionPending then
+    allKnown = false
+    anyUnknown = true
+  end
+  return rows, missingTotal, firstMissingName, firstMissingQty, allKnown, anyUnknown, selectionPending
+end
+
+-- Build CraftingReagentInfo list for GetRecipeOutputItemData; nil if any slot lacks real dataSlotIndex.
+function ProfRecipes.BuildOutputReagentInfos(reagents, selections)
+  if type(reagents) ~= "table" then return nil end
+  local list = {}
+  for i = 1, #reagents do
+    local r = reagents[i]
+    local sid = tonumber(r and r.slotId)
+    if not sid then return nil end
+    if ProfRecipes.SlotNeedsSelection(r, selections) then return nil end
+    local itemID = ProfRecipes.ResolveSlotItemID(r, selections)
+    local qty = tonumber(r and r.qty)
+    if not itemID or not qty or qty < 0 then return nil end
+    list[#list + 1] = {
+      itemID = itemID,
+      dataSlotIndex = sid,
+      quantity = qty,
+    }
+  end
+  return list
+end
+
+-- Prefer selection-aware GetRecipeOutputItemData.hyperlink; else plain output; else itemID preview.
+function ProfRecipes.ResolveOutputHyperlink(recipeId, reagents, selections, meta)
+  recipeId = tonumber(recipeId)
+  meta = meta or (recipeId and ProfRecipes.GetMeta(recipeId))
+  local api = _G.C_TradeSkillUI
+  if api and type(api.GetRecipeOutputItemData) == "function" and recipeId then
+    local infos = ProfRecipes.BuildOutputReagentInfos(reagents or (meta and meta.reagents), selections)
+    if infos and #infos > 0 then
+      local ok, out = pcall(api.GetRecipeOutputItemData, recipeId, infos)
+      if ok and type(out) == "table" and ProfRecipes.IsItemHyperlink(out.hyperlink) then
+        return out.hyperlink, tonumber(out.itemID)
+      end
+    end
+    local ok2, out2 = pcall(api.GetRecipeOutputItemData, recipeId)
+    if ok2 and type(out2) == "table" and ProfRecipes.IsItemHyperlink(out2.hyperlink) then
+      return out2.hyperlink, tonumber(out2.itemID)
+    end
+    if ok2 and type(out2) == "table" and tonumber(out2.itemID) then
+      -- fall through to ID preview below with this ID
+      meta = meta or {}
+      if not meta.outputItemID then
+        meta = { outputItemID = out2.itemID, hyperlink = out2.hyperlink }
+      end
+    end
+  end
+  if meta and ProfRecipes.IsItemHyperlink(meta.hyperlink) then
+    return meta.hyperlink, tonumber(meta.outputItemID)
+  end
+  local outId = meta and tonumber(meta.outputItemID)
+  if outId and outId > 0 then
+    local cItem = _G.C_Item
+    if type(cItem) == "table" and type(cItem.GetItemLink) == "function" then
+      local ok, link = pcall(cItem.GetItemLink, outId)
+      if ok and ProfRecipes.IsItemHyperlink(link) then return link, outId end
+    end
+    if type(_G.GetItemInfo) == "function" then
+      local ok2, _, itemLink = pcall(_G.GetItemInfo, outId)
+      if ok2 and ProfRecipes.IsItemHyperlink(itemLink) then return itemLink, outId end
+    end
+    return "item:" .. tostring(outId), outId
+  end
+  return nil, outId
+end
+
+-- Show native item tooltip via SetHyperlink; optional appendLines after Show content.
+function ProfRecipes.ShowItemTooltip(owner, link, appendLines)
+  if not owner or not GameTooltip then return false end
+  if not ProfRecipes.IsItemHyperlink(link) and type(link) == "string" and link:match("^item:%d+") then
+    link = link -- SetHyperlink accepts item:id
+  elseif not ProfRecipes.IsItemHyperlink(link) and type(link) ~= "string" then
+    return false
+  elseif type(link) == "string" and not ProfRecipes.IsItemHyperlink(link) and not link:match("^item:%d+") then
+    return false
+  end
+  GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+  local ok = pcall(GameTooltip.SetHyperlink, GameTooltip, link)
+  if not ok then
+    GameTooltip_Hide()
+    return false
+  end
+  AppendTooltipLines(appendLines)
+  GameTooltip:Show()
+  return true
+end
+
+-- Native spell tooltip: SetSpellByID first; ProcessInfo only with { tooltipData = data }.
+-- Returns true if a tooltip was shown. May request spell load once for the active hover.
+function ProfRecipes.ShowSpellTooltip(owner, spellId, appendLines)
+  spellId = tonumber(spellId)
+  if not owner or not spellId or not GameTooltip then return false end
+  EnsureSpellHoverEvents()
+
+  local drawn = false
+  if type(GameTooltip.SetSpellByID) == "function" then
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    local ok = pcall(GameTooltip.SetSpellByID, GameTooltip, spellId)
+    drawn = ok and true or false
+    if not ok then GameTooltip_Hide() end
+  end
+
+  if not drawn then
+    local tipInfo = _G.C_TooltipInfo
+    if tipInfo and type(tipInfo.GetSpellByID) == "function" and type(GameTooltip.ProcessInfo) == "function" then
+      local ok, data = pcall(tipInfo.GetSpellByID, spellId)
+      if ok and type(data) == "table" then
+        GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+        -- Forever ProcessInfo expects a wrapper, not bare TooltipData.
+        local okProc = pcall(GameTooltip.ProcessInfo, GameTooltip, { tooltipData = data })
+        drawn = okProc and true or false
+        if not okProc then GameTooltip_Hide() end
+        if drawn and hoverActive and tonumber(hoverActive.recipeId) == spellId then
+          hoverActive.dataInstanceID = data.dataInstanceID or CaptureTooltipDataInstanceID()
+        end
+      end
+    end
+  elseif hoverActive and tonumber(hoverActive.recipeId) == spellId then
+    hoverActive.dataInstanceID = CaptureTooltipDataInstanceID()
+  end
+
+  if not drawn then
+    return false
+  end
+
+  -- If native tooltip is name-only but client already has description, add once.
+  local linesNow = TooltipLineTexts()
+  local nameOnly = #linesNow <= 1
+  local desc = GetSpellDescriptionText(spellId)
+  if nameOnly and desc and not TooltipContainsText(desc) then
+    GameTooltip:AddLine(desc, 1, 1, 1, true)
+  elseif nameOnly and not desc then
+    RequestSpellLoadOnce(spellId)
+  end
+
+  AppendTooltipLines(appendLines)
+  GameTooltip:Show()
+  return true
+end
+
+RedrawSpellHover = function(h)
+  if not HoverStillValid(h) or not h.owner or not h.recipeId then return end
+  ProfRecipes.ShowSpellTooltip(h.owner, h.recipeId, h.appendLines)
+end
+
+local function ShowNameMatsFallback(owner, recipeId, meta, appendLines)
+  GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+  GameTooltip:AddLine((meta and meta.name) or tostring(recipeId), 1, 1, 1)
+  AppendTooltipLines(appendLines)
+  if meta and type(meta.reagents) == "table" then
+    for i = 1, #meta.reagents do
+      local r = meta.reagents[i]
+      local nm = r and (r.name or tostring(r.itemID or "?"))
+      local qty = r and r.qty
+      if nm and qty then
+        GameTooltip:AddLine(string.format("%dx %s", qty, nm), 0.7, 0.7, 0.7)
+      end
+    end
+  end
+  GameTooltip:Show()
+  return true
+end
+
+function ProfRecipes.ShowRecipeResultTooltip(owner, recipeId, selections, appendLines)
+  recipeId = tonumber(recipeId)
+  if not owner or not recipeId or not GameTooltip then return false end
+  local meta = ProfRecipes.GetMeta(recipeId)
+
+  -- Keep redraw context on the active hover for this recipe.
+  if hoverActive and hoverActive.kind == "recipe" and hoverActive.key == tostring(recipeId) then
+    hoverActive.owner = owner
+    hoverActive.selections = selections
+    hoverActive.appendLines = appendLines
+    hoverActive.recipeId = recipeId
+  end
+
+  if ProfRecipes.IsEnchantRecipe(meta) then
+    if ProfRecipes.ShowSpellTooltip(owner, recipeId, appendLines) then
+      return true
+    end
+    return ShowNameMatsFallback(owner, recipeId, meta, appendLines)
+  end
+
+  if ProfRecipes.HasCraftedItem(meta) then
+    local link = select(1, ProfRecipes.ResolveOutputHyperlink(
+      recipeId,
+      meta and meta.reagents,
+      selections,
+      meta
+    ))
+    if link and ProfRecipes.ShowItemTooltip(owner, link, appendLines) then
+      return true
+    end
+  end
+
+  -- Thin guild meta / no crafted item: spell fallback by recipeId.
+  if ProfRecipes.ShowSpellTooltip(owner, recipeId, appendLines) then
+    return true
+  end
+
+  return ShowNameMatsFallback(owner, recipeId, meta, appendLines)
 end
 
 function ProfRecipes.InvalidateGuildRecipeIndex()
@@ -1089,27 +1727,52 @@ local function SetSelfRecipes(profKey, ids, complete, scanAt)
   return entry.recipes[profKey], true
 end
 
+-- Returns reagents, matsConfirmed, hadSchematicList.
+-- Confirmed empty only when reagentSlotSchematics is a valid table with zero required mats.
 local function ReagentListFromSchematic(schematic)
   local out = {}
   if not schematic or type(schematic.reagentSlotSchematics) ~= "table" then
-    return out
+    return out, false, false
   end
+  local incomplete = false
   for i = 1, #schematic.reagentSlotSchematics do
     local slot = schematic.reagentSlotSchematics[i]
     if slot and slot.required ~= false then
       local qty = tonumber(slot.quantityRequired) or 0
       local reagents = slot.reagents
-      local itemID
-      if type(reagents) == "table" and reagents[1] then
-        itemID = reagents[1].itemID
+      local alts = {}
+      if type(reagents) == "table" then
+        for j = 1, #reagents do
+          local rid = reagents[j] and tonumber(reagents[j].itemID)
+          if rid and rid > 0 then
+            local name = select(1, ProfRecipes.ResolveItemName(rid))
+            alts[#alts + 1] = { itemID = rid, name = name }
+          end
+        end
       end
-      if itemID and qty > 0 then
-        local name = select(1, ProfRecipes.ResolveItemName(itemID))
-        out[#out + 1] = { itemID = itemID, qty = qty, name = name }
+      local slotId = tonumber(slot.dataSlotIndex)
+      if #alts == 0 or qty <= 0 then
+        incomplete = true
+        out[#out + 1] = {
+          slotId = slotId,
+          itemID = nil,
+          qty = qty > 0 and qty or nil,
+          name = nil,
+          alts = alts,
+          incomplete = true,
+        }
+      else
+        out[#out + 1] = {
+          slotId = slotId,
+          itemID = alts[1].itemID,
+          qty = qty,
+          name = alts[1].name,
+          alts = alts,
+        }
       end
     end
   end
-  return out
+  return out, not incomplete, true
 end
 
 local QUESTION_ICON = "Interface\\Icons\\INV_Misc_QuestionMark"
@@ -1183,9 +1846,19 @@ local function CaptureMeta(recipeId, recipeInfo, schematic, opts)
   if not outputItemID and schematic then
     outputItemID = schematic.outputItemID
   end
+  local outputLink = nil
+  local apiOut = _G.C_TradeSkillUI
+  if apiOut and type(apiOut.GetRecipeOutputItemData) == "function" and recipeId then
+    local okOut, outData = pcall(apiOut.GetRecipeOutputItemData, recipeId)
+    if okOut and type(outData) == "table" then
+      if not outputItemID then outputItemID = outData.itemID end
+      if ProfRecipes.IsItemHyperlink(outData.hyperlink) then
+        outputLink = outData.hyperlink
+      end
+    end
+  end
   local categoryId = recipeInfo and tonumber(recipeInfo.categoryID)
   if categoryId and categoryId <= 0 then categoryId = nil end
-  -- Category name filled below once TS() is available; CaptureMeta runs after load.
   local categoryName = nil
   if categoryId then
     local api = _G.C_TradeSkillUI
@@ -1196,18 +1869,34 @@ local function CaptureMeta(recipeId, recipeInfo, schematic, opts)
       end
     end
   end
-  -- reagentsResolved only when schematic was successfully inspected (incl. confirmed empty).
-  local reagentsResolved = opts.schematicOk == true
+  local reagents, matsConfirmed, hadList = {}, false, false
+  if opts.schematicOk == true then
+    reagents, matsConfirmed, hadList = ReagentListFromSchematic(schematic)
+    if not hadList then
+      matsConfirmed = false
+    end
+  elseif schematic then
+    reagents = select(1, ReagentListFromSchematic(schematic))
+    matsConfirmed = false
+  end
+  -- Prefer crafted item link; ignore recipe-plan / non-item hyperlinks from recipeInfo.
+  local hyperlink = outputLink
+  if not hyperlink and recipeInfo and ProfRecipes.IsItemHyperlink(recipeInfo.hyperlink) then
+    hyperlink = recipeInfo.hyperlink
+  end
   ProfRecipes.StoreMeta(recipeId, {
+    source = "local",
     name = (schematic and schematic.name) or (recipeInfo and recipeInfo.name),
     icon = icon,
     qtyMin = schematic and schematic.quantityMin,
     qtyMax = schematic and schematic.quantityMax,
     outputItemID = outputItemID,
     recipeType = recipeType,
-    reagents = ReagentListFromSchematic(schematic),
-    reagentsResolved = reagentsResolved,
-    hyperlink = recipeInfo and recipeInfo.hyperlink,
+    reagents = reagents,
+    matsConfirmed = matsConfirmed and true or false,
+    matsProvisional = (not matsConfirmed) and true or false,
+    reagentsResolved = matsConfirmed and true or false,
+    hyperlink = hyperlink,
     isEnchant = isEnchant,
     categoryId = categoryId,
     categoryName = categoryName,
@@ -1551,11 +2240,15 @@ local function CollectLearnedFromIds(api, recipeIds)
       elseif info.learned == true then
         ids[#ids + 1] = recipeId
         local schematic
+        local schematicOk = false
         if api.GetRecipeSchematic then
           local okSch, sch = pcall(api.GetRecipeSchematic, recipeId, false)
-          if okSch then schematic = sch end
+          if okSch and sch ~= nil then
+            schematic = sch
+            schematicOk = true
+          end
         end
-        CaptureMeta(recipeId, info, schematic)
+        CaptureMeta(recipeId, info, schematic, { schematicOk = schematicOk })
       elseif info.learned == false then
         -- confirmed unlearned
       else
@@ -2746,37 +3439,178 @@ local function SanitizeMetaName(s)
   return s
 end
 
-local function EncodeReagents(reagents)
-  if type(reagents) ~= "table" then return "" end
+-- Soft per-recipe reagents budget inside the 20k PROFRM batch.
+local MAX_REAGENT_WIRE_CHARS = 1800
+
+local function EncodeSlotExt(reagents, wireComplete)
+  local flag = wireComplete and "1" or "0"
   local parts = {}
-  local n = math.min(#reagents, MAX_META_REAGENTS)
-  for i = 1, n do
+  for i = 1, #reagents do
+    local r = reagents[i]
+    local sid = tonumber(r and r.slotId)
+    local qty = tonumber(r and r.qty) or 0
+    local ids = {}
+    if type(r.alts) == "table" and #r.alts > 0 then
+      for j = 1, #r.alts do
+        local id = tonumber(r.alts[j].itemID)
+        if id and id > 0 then ids[#ids + 1] = tostring(id) end
+      end
+    else
+      local id = tonumber(r and r.itemID)
+      if id and id > 0 then ids[1] = tostring(id) end
+    end
+    if #ids > 0 and qty > 0 and not (r and r.incomplete) then
+      parts[#parts + 1] = string.format(
+        "%s:%d:%s",
+        sid and tostring(sid) or "",
+        qty,
+        table.concat(ids, "/")
+      )
+    end
+  end
+  -- Use + between slots (batch records already use ;).
+  return "~slots=" .. flag .. "|" .. table.concat(parts, "+")
+end
+
+local function EncodeFlatReagents(reagents)
+  local parts = {}
+  for i = 1, #reagents do
     local r = reagents[i]
     local itemID = tonumber(r and r.itemID) or 0
     local qty = tonumber(r and r.qty) or 0
     local name = SanitizeMetaName(r and r.name)
-    if itemID > 0 and qty > 0 then
+    if itemID > 0 and qty > 0 and not (r and r.incomplete) then
       parts[#parts + 1] = string.format("%d:%d:%s", itemID, qty, name)
     end
   end
-  return table.concat(parts, "!")
+  return parts
 end
 
-local function DecodeReagents(part)
-  local out = {}
-  if not part or part == "" then return out end
-  for piece in string.gmatch(part, "([^!]+)") do
-    local itemID, qty, name = piece:match("^(%d+):(%d+):(.*)$")
-    itemID, qty = tonumber(itemID), tonumber(qty)
-    if itemID and qty and itemID > 0 and qty > 0 then
-      out[#out + 1] = {
-        itemID = itemID,
-        qty = qty,
-        name = (name and name ~= "") and name or nil,
-      }
+-- opts.confirmed: local mats are confirmed complete (scan).
+-- Full flats only when confirmed and under budget; else provisional ~slots only (no false-complete flats).
+local function EncodeReagents(reagents, opts)
+  opts = opts or {}
+  if type(reagents) ~= "table" then return "" end
+  local confirmed = opts.confirmed == true
+
+  if #reagents == 0 then
+    if confirmed then return "~empty" end
+    return ""
+  end
+
+  -- Never emit complete-looking flats from unconfirmed / legacy data.
+  if not confirmed then
+    if ReagentsHaveSlotShape(reagents) then
+      return EncodeSlotExt(reagents, false)
+    end
+    return ""
+  end
+
+  local flats = EncodeFlatReagents(reagents)
+  local canFull = #flats <= MAX_META_REAGENTS and #flats == #reagents
+  if canFull then
+    local flatStr = table.concat(flats, "!")
+    local ext = EncodeSlotExt(reagents, true)
+    local combined = (#flatStr > 0) and (flatStr .. "!" .. ext) or ext
+    if #combined <= MAX_REAGENT_WIRE_CHARS then
+      return combined
     end
   end
-  return out
+  -- Truncated outbound: omit flats so old clients do not see a false-complete list.
+  return EncodeSlotExt(reagents, false)
+end
+
+local function DecodeSlotExt(body)
+  local out = {}
+  local flag, rest = body:match("^(%d)|(.*)$")
+  if not flag then return out, false end
+  local complete = flag == "1"
+  if rest and rest ~= "" then
+    for slotPiece in string.gmatch(rest, "([^+]+)") do
+      local sid, qty, ids = slotPiece:match("^([^:]*):(%d+):(.*)$")
+      qty = tonumber(qty)
+      sid = (sid and sid ~= "") and tonumber(sid) or nil
+      local alts = {}
+      if ids then
+        for id in string.gmatch(ids, "([^/]+)") do
+          local n = tonumber(id)
+          if n and n > 0 then alts[#alts + 1] = { itemID = n } end
+        end
+      end
+      if #alts > 0 and qty and qty > 0 then
+        out[#out + 1] = {
+          slotId = sid,
+          itemID = alts[1].itemID,
+          qty = qty,
+          alts = alts,
+        }
+      end
+    end
+  end
+  return out, complete
+end
+
+-- Returns reagents, flags { matsConfirmed=, matsProvisional= }
+local function DecodeReagents(part)
+  local out = {}
+  local flags = { matsConfirmed = false, matsProvisional = false }
+  if not part or part == "" then return out, flags end
+  local flatRows = {}
+  local slotRows = nil
+  local slotComplete = false
+  local sawEmpty = false
+  for piece in string.gmatch(part, "([^!]+)") do
+    if piece == "~empty" then
+      sawEmpty = true
+      flags.matsConfirmed = true
+    elseif piece:sub(1, 7) == "~slots=" then
+      slotRows, slotComplete = DecodeSlotExt(piece:sub(8))
+      if slotComplete then
+        flags.matsConfirmed = true
+      else
+        flags.matsProvisional = true
+      end
+    else
+      local itemID, qty, name = piece:match("^(%d+):(%d+):(.*)$")
+      itemID, qty = tonumber(itemID), tonumber(qty)
+      if itemID and qty and itemID > 0 and qty > 0 then
+        flatRows[#flatRows + 1] = {
+          itemID = itemID,
+          qty = qty,
+          name = (name and name ~= "") and name or nil,
+        }
+      end
+    end
+  end
+  if sawEmpty and (not slotRows or #slotRows == 0) and #flatRows == 0 then
+    return out, flags
+  end
+  if slotRows then
+    out = slotRows
+    -- Merge flat names onto matching itemIDs / alts.
+    local nameById = {}
+    for i = 1, #flatRows do
+      if flatRows[i].name then nameById[flatRows[i].itemID] = flatRows[i].name end
+    end
+    for i = 1, #out do
+      local r = out[i]
+      if nameById[r.itemID] then r.name = nameById[r.itemID] end
+      if type(r.alts) == "table" then
+        for j = 1, #r.alts do
+          local a = r.alts[j]
+          if a and nameById[a.itemID] then a.name = nameById[a.itemID] end
+        end
+      end
+    end
+  else
+    out = flatRows
+    -- Old-client flats: usable as provisional display, never confirmed.
+    if #out > 0 then
+      flags.matsConfirmed = false
+      flags.matsProvisional = true
+    end
+  end
+  return out, flags
 end
 
 -- Wire: ver|id|name|icon|out|qmin|qmax|enchant|locale|reags  (records joined by ;)
@@ -2796,9 +3630,11 @@ function ProfRecipes.EncodeMetaBatch(entries)
       local ench = e.isEnchant and 1 or 0
       local locale = SanitizeMetaName(e.locale or "")
       if #locale > 8 then locale = locale:sub(1, 8) end
+      local confirmed = e.matsConfirmed == true
       parts[#parts + 1] = string.format(
         "%d|%s|%d|%d|%d|%d|%d|%s|%s",
-        id, name, icon, out, qmin, qmax, ench, locale, EncodeReagents(e.reagents)
+        id, name, icon, out, qmin, qmax, ench, locale,
+        EncodeReagents(e.reagents, { confirmed = confirmed })
       )
     end
   end
@@ -2819,6 +3655,7 @@ function ProfRecipes.DecodeMetaBatch(rest)
       record:match("^(%d+)|([^|]*)|(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|([^|]*)|(.*)$")
     id = tonumber(id)
     if id and id > 0 then
+      local reagents, flags = DecodeReagents(reags)
       out[#out + 1] = {
         recipeId = id,
         name = (name and name ~= "") and name or nil,
@@ -2828,7 +3665,9 @@ function ProfRecipes.DecodeMetaBatch(rest)
         qtyMax = tonumber(qmax),
         isEnchant = tonumber(ench) == 1,
         locale = (locale and locale ~= "") and locale or nil,
-        reagents = DecodeReagents(reags),
+        reagents = reagents,
+        matsConfirmed = flags.matsConfirmed and true or false,
+        matsProvisional = flags.matsProvisional and true or nil,
       }
       if #out > MAX_META_REQ_IDS then
         return nil, "too_many"
@@ -2838,6 +3677,12 @@ function ProfRecipes.DecodeMetaBatch(rest)
   if #out == 0 then return nil, "empty" end
   return out
 end
+
+-- Test / diagnostics hooks
+ProfRecipes._EncodeReagents = EncodeReagents
+ProfRecipes._DecodeReagents = DecodeReagents
+ProfRecipes.MAX_META_REAGENTS = MAX_META_REAGENTS
+ProfRecipes.MAX_REAGENT_WIRE_CHARS = MAX_REAGENT_WIRE_CHARS
 
 function ProfRecipes.EncodeMetaRequest(ids)
   ids = SortIds(ids)
@@ -3264,10 +4109,10 @@ local function CanonicalCategory(meta)
   return nil
 end
 
--- Wire-aligned fingerprint for meta replies (locale + reagents participate).
+-- Wire-aligned fingerprint for meta replies (locale + reagents + alts/complete).
 local function CanonicalMeta(meta)
   if not meta or type(meta.name) ~= "string" or meta.name == "" then return nil end
-  if meta.reagentsResolved ~= true then return nil end
+  if not ProfRecipes.IsMatsConfirmed(meta) then return nil end
   local name = SanitizeMetaName(meta.name)
   local icon = tonumber(meta.icon) or 0
   local out = tonumber(meta.outputItemID) or 0
@@ -3278,13 +4123,15 @@ local function CanonicalMeta(meta)
   if #locale > 8 then locale = locale:sub(1, 8) end
   return string.format(
     "%s|%d|%d|%d|%d|%d|%s|%s",
-    name, icon, out, qmin, qmax, ench, locale, EncodeReagents(meta.reagents)
+    name, icon, out, qmin, qmax, ench, locale,
+    EncodeReagents(meta.reagents, { confirmed = true })
   )
 end
 
 local function CanonicalMetaFromEntry(e)
   if not e or type(e.name) ~= "string" or e.name == "" then return nil end
   if type(e.reagents) ~= "table" then return nil end
+  local confirmed = e.matsConfirmed == true
   local name = SanitizeMetaName(e.name)
   local icon = tonumber(e.icon) or 0
   local out = tonumber(e.outputItemID) or 0
@@ -3295,7 +4142,8 @@ local function CanonicalMetaFromEntry(e)
   if #locale > 8 then locale = locale:sub(1, 8) end
   return string.format(
     "%s|%d|%d|%d|%d|%d|%s|%s",
-    name, icon, out, qmin, qmax, ench, locale, EncodeReagents(e.reagents)
+    name, icon, out, qmin, qmax, ench, locale,
+    EncodeReagents(e.reagents, { confirmed = confirmed })
   )
 end
 
@@ -3549,7 +4397,8 @@ function BuildMetaEntries(ids)
   for i = 1, math.min(#ids, MAX_META_REQ_IDS) do
     local id = tonumber(ids[i])
     local meta = id and ProfRecipes.GetMeta(id)
-    if meta and meta.name and meta.name ~= "" and meta.reagentsResolved == true then
+    -- Only share confirmed local mats (encode may still emit provisional wire if truncated).
+    if meta and meta.name and meta.name ~= "" and ProfRecipes.IsMatsConfirmed(meta) then
       entries[#entries + 1] = {
         recipeId = id,
         name = meta.name,
@@ -3560,6 +4409,7 @@ function BuildMetaEntries(ids)
         isEnchant = meta.isEnchant,
         locale = meta.locale or (GetLocale and GetLocale()) or nil,
         reagents = meta.reagents,
+        matsConfirmed = true,
       }
     end
   end
@@ -3651,10 +4501,21 @@ function ProfRecipes:OnMetaUpdate(sender, entries)
     local e = entries[i]
     local id = e and tonumber(e.recipeId)
     if id then
-      pendingMetaReq[id] = nil
       local prev = ProfRecipes.GetMeta(id)
       local localCanon = CanonicalMeta(prev)
       local peerCanon = CanonicalMetaFromEntry(e)
+      local peerConfirmed = e.matsConfirmed == true
+      local peerProvisional = (not peerConfirmed) and (
+        e.matsProvisional == true
+        or (type(e.reagents) == "table" and #e.reagents > 0)
+        or (type(e.reagents) == "table" and #e.reagents == 0 and e.matsConfirmed == false)
+      )
+
+      -- Provisional peer must not clear pending fetch / treat as complete.
+      if peerConfirmed then
+        pendingMetaReq[id] = nil
+      end
+
       local name = e.name
       if prev and prev.name and prev.name ~= "" then
         name = prev.name
@@ -3669,9 +4530,18 @@ function ProfRecipes:OnMetaUpdate(sender, entries)
       if type(qmin) == "number" and qmin <= 0 then qmin = nil end
       local qmax = e.qtyMax
       if type(qmax) == "number" and qmax <= 0 then qmax = nil end
-      local reagents = (type(e.reagents) == "table" and #e.reagents > 0) and e.reagents or nil
-      -- Peer empty reagents stay unknown (wire cannot confirm no-mats).
+
+      local reagents = e.reagents
+      if peerConfirmed and type(reagents) == "table" then
+        -- confirmed including empty
+      elseif type(reagents) == "table" and #reagents > 0 then
+        -- provisional display data
+      else
+        reagents = nil -- old empty / unknown
+      end
+
       ProfRecipes.StoreMeta(id, {
+        source = "peer",
         name = name,
         icon = icon,
         outputItemID = out,
@@ -3680,9 +4550,11 @@ function ProfRecipes:OnMetaUpdate(sender, entries)
         isEnchant = e.isEnchant,
         locale = e.locale,
         reagents = reagents,
-        reagentsResolved = reagents and true or nil,
+        matsConfirmed = peerConfirmed and true or false,
+        matsProvisional = peerProvisional and true or false,
+        reagentsResolved = peerConfirmed and true or false,
       })
-      if ProfRecipes.IsMetaComplete(ProfRecipes.GetMeta(id)) then
+      if peerConfirmed and ProfRecipes.IsMetaComplete(ProfRecipes.GetMeta(id)) then
         DequeueMetaId(id)
         metaAttempt[id] = nil
         metaGiveUp[id] = nil

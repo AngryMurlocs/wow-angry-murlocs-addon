@@ -1966,17 +1966,52 @@ local function BuildProfPanel(parent)
         return
       end
       if not self.recipeId then return end
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-      GameTooltip:AddLine(self._amRecipeName or "", 1, 1, 1)
-      if self.crafters then
-        for ci = 1, #self.crafters do
-          GameTooltip:AddLine(U.ShortName(self.crafters[ci]), T.TEXT[1], T.TEXT[2], T.TEXT[3])
+      local R = GR:GetModule("ProfRecipes")
+      if R and R.ShowRecipeResultTooltip then
+        local meta = R.GetMeta and R.GetMeta(self.recipeId)
+        local calc = R.ComputeCrafts and R.ComputeCrafts(1, meta and meta.qtyMin, meta and meta.qtyMax)
+        local appendLines = {}
+        if calc then
+          if calc.mode == "fixed" then
+            appendLines[#appendLines + 1] = string.format(U.L("PROF_RECIPE_YIELD_FIXED"), calc.crafts, calc.qtyPer, calc.yieldMin)
+          elseif calc.mode == "range" then
+            appendLines[#appendLines + 1] = string.format(U.L("PROF_RECIPE_YIELD_RANGE"), calc.crafts, calc.yieldMin or 0, calc.yieldMax or 0)
+          else
+            appendLines[#appendLines + 1] = string.format(U.L("PROF_RECIPE_YIELD_CRAFTS"), calc.crafts)
+          end
         end
+        if self.crafters then
+          for ci = 1, #self.crafters do
+            appendLines[#appendLines + 1] = U.ShortName(self.crafters[ci])
+          end
+        end
+        local gen = R.BeginHover and R.BeginHover("recipe", self.recipeId, {
+          owner = self,
+          appendLines = appendLines,
+          recipeId = self.recipeId,
+        })
+        self._amHoverGen = gen
+        R.ShowRecipeResultTooltip(self, self.recipeId, nil, appendLines)
+      else
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(self._amRecipeName or "", 1, 1, 1)
+        if self.crafters then
+          for ci = 1, #self.crafters do
+            GameTooltip:AddLine(U.ShortName(self.crafters[ci]), T.TEXT[1], T.TEXT[2], T.TEXT[3])
+          end
+        end
+        GameTooltip:Show()
       end
-      GameTooltip:Show()
     end)
     row:SetScript("OnLeave", function(self)
       T.RowHoverLeave(self)
+      local R = GR:GetModule("ProfRecipes")
+      if R and R.EndHover and self._amHoverGen then
+        R.EndHover(self._amHoverGen)
+        self._amHoverGen = nil
+      elseif R and R.ClearHover then
+        R.ClearHover()
+      end
       GameTooltip_Hide()
     end)
     row:SetScript("OnClick", function(self)
