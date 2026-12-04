@@ -177,6 +177,13 @@ Voraussetzung: Forever `C_TradeSkillUI` (Interface 16001). Nur erfasste Cache-Re
 - [ ] Klick Treffer → Detail mit Herstellerwahl (Klassenfarbe, voller Name/Tooltip); Scan-Datum mit Tag+Uhr.
 - [ ] Menge ± aktualisiert Benötigt/Fehlt/Summary; Beuteländerung bei offenem Detail aktualisiert Mats.
 - [ ] Unbekannter Bestand ≠ 0; kein grünes „alles da“ bei unbekannten Mats.
+- [ ] Hover auf Rezeptliste/Suche/Detail-Name: nativer Item-Tooltip (Werte/Effekte) + Ausbeute; Verzauberung ohne Item → Spell-Tooltip. Vergleich mit Blizzard-Berufsfenster.
+- [ ] „Umhang – Geringer Schutz“ (13421): gleicher Rüstungswert wie Berufsfenster; auch wenn Gildenkatalog nur ID+Name hat. Wechsel zu „Umhang – Feuerwiderstand“ → passender Resist, kein alter Rüstungstext. Suche behält Herstellernamen.
+- [ ] Ausrüstungsteil, Verzauberung, Mehrfachausbeute, Gildenmitglied-Rezept: Mats/Ausbeute/Tooltip gegen Berufsfenster prüfen.
+- [ ] Pflichtplatz mit Alternativen: Auswahl nötig → Summary „wählen“; nach Wahl aggregierte Beutelrechnung; Ergebnis-Tooltip aktualisiert, wenn Forever einen Auswahl-Ergebnislink liefert.
+- [ ] Feste Ausbeute: Label „Gewünschte Menge“; variable/unbekannte: „Herstellvorgänge“.
+- [ ] Scroll/Schließen während Item-Nachladen: kein falscher Tooltip danach.
+- [ ] Hover löst keine Gilden-Meta-Anfrage aus.
 - [ ] Anfrage: Entwurf wird bei Mengen-/Hersteller-/Materialwechsel **veraltet**; „Neu erstellen“ nötig; „In Flüsterchat“ gesperrt bis Rebuild.
 - [ ] Chat-Ziel inkl. Realmbezug; bestehender Chat-Entwurf bleibt unberührt; kein Auto-Send.
 - [ ] Neuer Katalog ohne Rezept → Anfrage gesperrt („kennt nicht mehr“); kein stiller Herstellerwechsel.
