@@ -42,6 +42,8 @@ local state = {
   draftText = nil,
   pendingMatIds = nil,
   bagRefreshPending = false,
+  matSelections = {}, -- [recipeId] = { [dataSlotIndex] = itemID }
+  hoverGen = nil,
 }
 
 local function Recipes()
@@ -92,6 +94,97 @@ local function RecipeName(id)
     return meta.name
   end
   return string.format(U.L("PROF_RECIPE_ID"), tonumber(id) or 0)
+end
+
+local function MatSelectionsFor(recipeId)
+  recipeId = tonumber(recipeId)
+  if not recipeId then return {} end
+  state.matSelections[recipeId] = state.matSelections[recipeId] or {}
+  return state.matSelections[recipeId]
+end
+
+local function YieldTooltipLines(meta, calc)
+  local lines = {}
+  if not calc then return lines end
+  if meta and meta.isEnchant then
+    lines[#lines + 1] = string.format(U.L("PROF_RECIPE_ENCHANT_YIELDS"), calc.crafts)
+  elseif calc.mode == "fixed" then
+    lines[#lines + 1] = string.format(
+      U.L("PROF_RECIPE_YIELD_FIXED"),
+      calc.crafts, calc.qtyPer, calc.yieldMin
+    )
+  elseif calc.mode == "range" then
+    lines[#lines + 1] = string.format(
+      U.L("PROF_RECIPE_YIELD_RANGE"),
+      calc.crafts, calc.yieldMin or 0, calc.yieldMax or 0
+    )
+  else
+    lines[#lines + 1] = string.format(U.L("PROF_RECIPE_YIELD_CRAFTS"), calc.crafts)
+  end
+  return lines
+end
+
+local function ClearRecipeHover()
+  local R = Recipes()
+  if R and R.ClearHover then R.ClearHover() end
+  state.hoverGen = nil
+  if GameTooltip_Hide then GameTooltip_Hide() end
+end
+
+local function ShowRecipeHover(owner, recipeId)
+  local R = Recipes()
+  if not R or not owner or not recipeId then return end
+  local meta = R.GetMeta and R.GetMeta(recipeId)
+  local calc = R.ComputeCrafts and R.ComputeCrafts(
+    state.desired or 1,
+    meta and meta.qtyMin,
+    meta and meta.qtyMax
+  )
+  local sels = MatSelectionsFor(recipeId)
+  if R.SanitizeMatSelections and meta then
+    local cleaned = R.SanitizeMatSelections(meta.reagents, sels)
+    state.matSelections[tonumber(recipeId)] = cleaned
+    sels = cleaned
+  end
+  local appendLines = YieldTooltipLines(meta, calc)
+  local gen = R.BeginHover and R.BeginHover("recipe", recipeId, {
+    owner = owner,
+    appendLines = appendLines,
+    recipeId = recipeId,
+    selections = sels,
+  })
+  state.hoverGen = gen
+  if R.ShowRecipeResultTooltip then
+    R.ShowRecipeResultTooltip(owner, recipeId, sels, appendLines)
+  end
+end
+
+local function ShowMatItemHover(owner, itemID)
+  local R = Recipes()
+  if not R or not owner or not itemID then return end
+  itemID = tonumber(itemID)
+  if not itemID then return end
+  local gen = R.BeginHover and R.BeginHover("mat", itemID)
+  state.hoverGen = gen
+  local link = "item:" .. tostring(itemID)
+  local cItem = _G.C_Item
+  if cItem and type(cItem.GetItemLink) == "function" then
+    local ok, l = pcall(cItem.GetItemLink, itemID)
+    if ok and R.IsItemHyperlink and R.IsItemHyperlink(l) then link = l end
+  end
+  if R.ShowItemTooltip then
+    local shown = R.ShowItemTooltip(owner, link)
+    if not shown then
+      GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+      GameTooltip:AddLine(select(1, R.ResolveItemName(itemID)) or ("#" .. itemID), 1, 1, 1)
+      GameTooltip:Show()
+    end
+  end
+  if cItem and type(cItem.RequestLoadItemDataByID) == "function" then
+    pcall(cItem.RequestLoadItemDataByID, itemID)
+  elseif type(_G.GetItemInfo) == "function" then
+    pcall(_G.GetItemInfo, itemID)
+  end
 end
 
 local function RecipeIcon(id)
@@ -500,6 +593,9 @@ RefreshDetail = function()
   catalog.detailProf:SetText(DisplayProf(state.profKey))
 
   local calc = R.ComputeCrafts(state.desired, meta and meta.qtyMin, meta and meta.qtyMax)
+  if catalog.qtyLabel and R.QtyLabelKey then
+    catalog.qtyLabel:SetText(U.L(R.QtyLabelKey(meta and meta.qtyMin, meta and meta.qtyMax)))
+  end
   if meta and meta.isEnchant then
     catalog.detailYield:SetText(string.format(U.L("PROF_RECIPE_ENCHANT_YIELDS"), calc.crafts))
   elseif calc.mode == "fixed" then
@@ -519,13 +615,19 @@ RefreshDetail = function()
   local function EnsureMatRow(i)
     local row = matRows[i]
     if row then return row end
-    row = CreateFrame("Frame", nil, catalog.matChild)
+    row = CreateFrame("Button", nil, catalog.matChild)
     row:SetSize(560, MAT_ROW_H)
     row:SetPoint("TOPLEFT", 0, -((i - 1) * MAT_ROW_H))
+    row:RegisterForClicks("LeftButtonUp")
     row.nameFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     row.nameFS:SetPoint("LEFT", 4, 0)
-    row.nameFS:SetWidth(280)
+    row.nameFS:SetWidth(220)
     row.nameFS:SetJustifyH("LEFT")
+    row.altBtn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    row.altBtn:SetSize(52, 18)
+    row.altBtn:SetPoint("LEFT", 228, 0)
+    row.altBtn:SetText(U.L("PROF_MAT_ALT"))
+    row.altBtn:Hide()
     row.needFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     row.needFS:SetPoint("LEFT", 300, 0)
     row.needFS:SetWidth(70)
@@ -538,12 +640,19 @@ RefreshDetail = function()
     row.missFS:SetPoint("LEFT", 460, 0)
     row.missFS:SetWidth(70)
     row.missFS:SetJustifyH("RIGHT")
+    row:SetScript("OnEnter", function(self)
+      if self.itemID then ShowMatItemHover(self, self.itemID) end
+    end)
+    row:SetScript("OnLeave", function()
+      ClearRecipeHover()
+    end)
     matRows[i] = row
     return row
   end
 
   for i = 1, #matRows do
     matRows[i]:Hide()
+    if matRows[i].altBtn then matRows[i].altBtn:Hide() end
   end
 
   state.pendingMatIds = {}
@@ -552,15 +661,92 @@ RefreshDetail = function()
     return string.format(U.L("PROF_RECIPE_ITEM_ID"), (data and data.itemID) or 0)
   end
 
+  local sels = MatSelectionsFor(id)
+  if meta and R.SanitizeMatSelections then
+    sels = R.SanitizeMatSelections(meta.reagents, sels)
+    state.matSelections[id] = sels
+  end
+
   local reagents = meta and meta.reagents
-  if type(reagents) == "table" and #reagents > 0 then
-    local rows, missingTotal, firstName, firstQty, allKnown, anyUnknown =
-      R.ComputeMaterialRows(reagents, calc.crafts)
-    catalog.matChild:SetHeight(math.max(#rows, 1) * MAT_ROW_H + 4)
+  local matsConfirmed = R.IsMatsConfirmed and R.IsMatsConfirmed(meta)
+  local matsProvisional = R.IsMatsProvisional and R.IsMatsProvisional(meta)
+
+  if matsConfirmed and type(reagents) == "table" and #reagents == 0 then
+    catalog.matChild:SetHeight(40)
+    catalog.matSummary:SetText(U.L("PROF_RECIPE_MATS_NONE"))
+    catalog.matSummary:SetTextColor(T.ON[1], T.ON[2], T.ON[3])
+  elseif type(reagents) == "table" and #reagents > 0 then
+    -- Slot-level rows for alt picking (before aggregation display).
+    local pendingSlots = {}
+    for si = 1, #reagents do
+      local r = reagents[si]
+      if R.SlotNeedsSelection and R.SlotNeedsSelection(r, sels) then
+        pendingSlots[#pendingSlots + 1] = r
+      end
+    end
+    local rows, missingTotal, firstName, firstQty, allKnown, anyUnknown, selectionPending =
+      R.ComputeMaterialRows(reagents, calc.crafts, nil, sels)
+    catalog.matChild:SetHeight(math.max(#rows + #pendingSlots, 1) * MAT_ROW_H + 4)
     local firstMissingLabel
     local unk = U.L("PROF_MAT_UNKNOWN")
+    local rowIdx = 0
+    for pi = 1, #pendingSlots do
+      rowIdx = rowIdx + 1
+      local row = EnsureMatRow(rowIdx)
+      local r = pendingSlots[pi]
+      local sid = tonumber(r.slotId)
+      row.itemID = nil
+      row.nameFS:SetText(U.L("PROF_MAT_CHOOSE_ALT"))
+      row.needFS:SetText(tostring(r.qty or unk))
+      row.bagFS:SetText(unk)
+      row.missFS:SetText(unk)
+      row.missFS:SetTextColor(T.MUTED[1], T.MUTED[2], T.MUTED[3])
+      if row.altBtn and sid and type(r.alts) == "table" then
+        row.altBtn:Show()
+        row.altBtn:SetScript("OnClick", function(btn)
+          local menu = catalog.altMenu
+          if not menu then
+            menu = CreateFrame("Frame", "AngryMurlocsMatAltMenu", catalog)
+            menu:SetFrameStrata("DIALOG")
+            menu:SetSize(220, 40)
+            T.ApplyPanelBackdrop(menu, T.BG)
+            menu:Hide()
+            menu:EnableMouse(true)
+            menu.buttons = {}
+            catalog.altMenu = menu
+          end
+          for mi = 1, #menu.buttons do menu.buttons[mi]:Hide() end
+          local y = -4
+          for ai = 1, #r.alts do
+            local alt = r.alts[ai]
+            local ab = menu.buttons[ai]
+            if not ab then
+              ab = CreateFrame("Button", nil, menu, "UIPanelButtonTemplate")
+              ab:SetSize(200, 18)
+              menu.buttons[ai] = ab
+            end
+            ab:SetPoint("TOPLEFT", 10, y)
+            ab:SetText(alt.name or string.format(U.L("PROF_RECIPE_ITEM_ID"), alt.itemID or 0))
+            ab:SetScript("OnClick", function()
+              local map = MatSelectionsFor(id)
+              map[sid] = tonumber(alt.itemID)
+              menu:Hide()
+              RefreshDetail()
+            end)
+            ab:Show()
+            y = y - 22
+          end
+          menu:SetHeight(math.max(40, (#r.alts) * 22 + 12))
+          menu:ClearAllPoints()
+          menu:SetPoint("TOPLEFT", btn, "BOTTOMLEFT", 0, -2)
+          menu:Show()
+        end)
+      end
+      row:Show()
+    end
     for i = 1, #rows do
-      local row = EnsureMatRow(i)
+      rowIdx = rowIdx + 1
+      local row = EnsureMatRow(rowIdx)
       local data = rows[i]
       local label = MatLabel(data)
       if data.name and data.itemID and R.CacheReagentName then
@@ -568,10 +754,12 @@ RefreshDetail = function()
       elseif data.itemID and not data.name then
         state.pendingMatIds[data.itemID] = true
       end
+      row.itemID = data.itemID
       row.nameFS:SetText(label)
       row.needFS:SetText(data.need ~= nil and tostring(data.need) or unk)
       row.bagFS:SetText(data.bag ~= nil and tostring(data.bag) or unk)
       row.missFS:SetText(data.missing ~= nil and tostring(data.missing) or unk)
+      if row.altBtn then row.altBtn:Hide() end
       if data.unknown or data.missing == nil then
         row.missFS:SetTextColor(T.MUTED[1], T.MUTED[2], T.MUTED[3])
       elseif data.missing > 0 then
@@ -586,7 +774,10 @@ RefreshDetail = function()
       row:Show()
     end
     local summaryName = firstName or firstMissingLabel
-    if anyUnknown or not allKnown then
+    if selectionPending then
+      catalog.matSummary:SetText(U.L("PROF_MAT_SUMMARY_CHOOSE"))
+      catalog.matSummary:SetTextColor(T.WARN[1], T.WARN[2], T.WARN[3])
+    elseif matsProvisional or anyUnknown or not allKnown then
       catalog.matSummary:SetText(U.L("PROF_MAT_SUMMARY_UNKNOWN"))
       catalog.matSummary:SetTextColor(T.MUTED[1], T.MUTED[2], T.MUTED[3])
     elseif missingTotal <= 0 then
@@ -1146,6 +1337,7 @@ local function EnsureCatalog(parent)
   catalog.listScroll = scroll
   scroll:SetScript("OnVerticalScroll", function(self, offset)
     state.listScrollY = offset or 0
+    ClearRecipeHover()
     BindCatalogListRows()
   end)
 
@@ -1182,13 +1374,11 @@ local function EnsureCatalog(parent)
         return
       end
       if not self.recipeId then return end
-      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-      GameTooltip:AddLine(RecipeName(self.recipeId), 1, 1, 1)
-      GameTooltip:Show()
+      ShowRecipeHover(self, self.recipeId)
     end)
     row:SetScript("OnLeave", function(self)
       T.RowHoverLeave(self)
-      GameTooltip_Hide()
+      ClearRecipeHover()
     end)
     row:SetScript("OnClick", function(self)
       if self.kind == "category" and self.categoryKey then
@@ -1269,6 +1459,17 @@ local function EnsureCatalog(parent)
   local qtyLabel = detail:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
   qtyLabel:SetPoint("TOPLEFT", catalog.detailYield, "BOTTOMLEFT", 0, -8)
   qtyLabel:SetText(U.L("PROF_RECIPE_QTY"))
+  catalog.qtyLabel = qtyLabel
+
+  catalog.detailNameHit = CreateFrame("Button", nil, detail)
+  catalog.detailNameHit:SetPoint("TOPLEFT", catalog.detailName, "TOPLEFT", 0, 2)
+  catalog.detailNameHit:SetPoint("BOTTOMRIGHT", catalog.detailName, "BOTTOMRIGHT", 0, -2)
+  catalog.detailNameHit:SetScript("OnEnter", function(self)
+    if state.selectedId then ShowRecipeHover(self, state.selectedId) end
+  end)
+  catalog.detailNameHit:SetScript("OnLeave", function()
+    ClearRecipeHover()
+  end)
 
   catalog.qtyMinus = CreateFrame("Button", nil, detail, "UIPanelButtonTemplate")
   catalog.qtyMinus:SetSize(24, 20)
@@ -1386,13 +1587,19 @@ local function EnsureCatalog(parent)
   catalog.matChild = matChild
 
   for i = 1, NUM_MAT_ROWS do
-    local row = CreateFrame("Frame", nil, matChild)
+    local row = CreateFrame("Button", nil, matChild)
     row:SetSize(560, MAT_ROW_H)
     row:SetPoint("TOPLEFT", 0, -((i - 1) * MAT_ROW_H))
+    row:RegisterForClicks("LeftButtonUp")
     row.nameFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     row.nameFS:SetPoint("LEFT", 4, 0)
-    row.nameFS:SetWidth(280)
+    row.nameFS:SetWidth(220)
     row.nameFS:SetJustifyH("LEFT")
+    row.altBtn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    row.altBtn:SetSize(52, 18)
+    row.altBtn:SetPoint("LEFT", 228, 0)
+    row.altBtn:SetText("…")
+    row.altBtn:Hide()
     row.needFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     row.needFS:SetPoint("LEFT", 300, 0)
     row.needFS:SetWidth(70)
@@ -1405,6 +1612,12 @@ local function EnsureCatalog(parent)
     row.missFS:SetPoint("LEFT", 460, 0)
     row.missFS:SetWidth(70)
     row.missFS:SetJustifyH("RIGHT")
+    row:SetScript("OnEnter", function(self)
+      if self.itemID then ShowMatItemHover(self, self.itemID) end
+    end)
+    row:SetScript("OnLeave", function()
+      ClearRecipeHover()
+    end)
     row:Hide()
     matRows[i] = row
   end
@@ -1477,13 +1690,22 @@ function UI:AttachRecipePanel(parent)
         itemID = tonumber(itemID)
         if not itemID then return end
         if success == false then return end
+        local R = Recipes()
         if state.pendingMatIds and state.pendingMatIds[itemID] then
-          local R = Recipes()
           if R and R.ResolveItemName and R.CacheReagentName then
             local name = select(1, R.ResolveItemName(itemID))
             if name then R.CacheReagentName(state.selectedId, itemID, name) end
           end
           RefreshDetail()
+        end
+        -- Stale hover: only refresh tooltip if the same mat/recipe is still hovered.
+        if R and R.HoverMatches and state.hoverGen then
+          if R.HoverMatches(state.hoverGen, "mat", itemID) then
+            ShowMatItemHover(GameTooltip:GetOwner() or catalog, itemID)
+          elseif state.selectedId and R.HoverMatches(state.hoverGen, "recipe", state.selectedId) then
+            local owner = GameTooltip:GetOwner()
+            if owner then ShowRecipeHover(owner, state.selectedId) end
+          end
         end
       end)
     end
@@ -1556,6 +1778,8 @@ function UI:CloseRecipeCatalog(restoreNav)
   state.selectedId = nil
   state.crafters = nil
   ClearFetchPending()
+  ClearRecipeHover()
+  if catalog and catalog.altMenu then catalog.altMenu:Hide() end
   local Rclose = Recipes()
   if Rclose and Rclose.NoteCatalogClose then Rclose:NoteCatalogClose() end
   HidePreview()

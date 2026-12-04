@@ -614,6 +614,7 @@ do
       qtyMax = 1,
       isEnchant = false,
       locale = "enUS",
+      matsConfirmed = true,
       reagents = { { itemID = 2447, qty = 1, name = "Peacebloom" }, { itemID = 765, qty = 1, name = "Silverleaf" } },
     },
   })
@@ -1290,6 +1291,359 @@ do
   GR.Comm.Send = realCommSend
   AngryMurlocs.Util.Print = realPrint
   R.enabled = false
+end
+
+-- Aggregate duplicate reagent IDs across slots (2+2, bag 3 → missing 1)
+do
+  local rows, missingTotal = R.ComputeMaterialRows({
+    { itemID = 10, qty = 2, slotId = 1 },
+    { itemID = 10, qty = 2, slotId = 2 },
+  }, 1, function() return 3 end)
+  check("agg one row", #rows == 1)
+  check("agg need 4", rows[1].need == 4)
+  check("agg missing 1", rows[1].missing == 1 and missingTotal == 1)
+end
+
+-- Multi-alt selection pending vs chosen by dataSlotIndex
+do
+  local reagents = {
+    {
+      slotId = 5,
+      itemID = 100,
+      qty = 1,
+      alts = { { itemID = 100, name = "A" }, { itemID = 200, name = "B" } },
+    },
+  }
+  local rows, _, _, _, allKnown, anyUnknown, pending = R.ComputeMaterialRows(reagents, 1, function() return 9 end, {})
+  check("alt pending flag", pending == true and allKnown == false)
+  check("alt pending no rows", #rows == 0)
+  rows, _, _, _, allKnown, anyUnknown, pending = R.ComputeMaterialRows(reagents, 1, function() return 9 end, { [5] = 200 })
+  check("alt chosen", pending == false and #rows == 1 and rows[1].itemID == 200)
+  check("alt chosen bag", rows[1].bag == 9 and rows[1].missing == 0)
+end
+
+-- Qty label key: fixed vs crafts
+do
+  check("qty label fixed", R.QtyLabelKey(2, 2) == "PROF_RECIPE_QTY")
+  check("qty label range", R.QtyLabelKey(1, 3) == "PROF_RECIPE_CRAFTS")
+  check("qty label unknown", R.QtyLabelKey(nil, nil) == "PROF_RECIPE_CRAFTS")
+end
+
+-- Wire: confirmed flats + ~slots; old DecodeReagents shape skips ~slots
+do
+  local reagents = {
+    { itemID = 1, qty = 2, name = "Herb", slotId = 1, alts = { { itemID = 1, name = "Herb" }, { itemID = 2, name = "AltHerb" } } },
+  }
+  local enc = R._EncodeReagents(reagents, { confirmed = true })
+  check("wire has flats", enc:find("1:2:Herb", 1, true) ~= nil)
+  check("wire has slots ext", enc:find("~slots=1|", 1, true) ~= nil)
+  check("wire name unpolluted", not enc:find("Herb^", 1, true))
+  local decoded, flags = R._DecodeReagents(enc)
+  check("wire decode confirmed", flags.matsConfirmed == true)
+  check("wire decode alts", decoded[1] and decoded[1].alts and #decoded[1].alts == 2)
+
+  -- Simulate old decoder: only id:qty:name pieces
+  local oldOut = {}
+  for piece in string.gmatch(enc, "([^!]+)") do
+    local itemID, qty, name = piece:match("^(%d+):(%d+):(.*)$")
+    if itemID then
+      oldOut[#oldOut + 1] = { itemID = tonumber(itemID), qty = tonumber(qty), name = name }
+    end
+  end
+  check("old decoder skips ~slots", #oldOut == 1 and oldOut[1].name == "Herb")
+end
+
+-- Truncation: 13 confirmed slots → no flat rows; local meta stays confirmed
+do
+  local reagents = {}
+  for i = 1, 13 do
+    reagents[i] = { itemID = i, qty = 1, name = "R" .. i, slotId = i, alts = { { itemID = i } } }
+  end
+  R.StoreMeta(5001, {
+    source = "local",
+    name = "BigRecipe",
+    reagents = reagents,
+    matsConfirmed = true,
+  })
+  check("local 13 confirmed", R.IsMatsConfirmed(R.GetMeta(5001)))
+  local wire = R._EncodeReagents(reagents, { confirmed = true })
+  check("truncated wire no flats", wire:sub(1, 7) == "~slots=")
+  check("truncated wire provisional flag", wire:find("~slots=0|", 1, true) ~= nil)
+  local entries = R.DecodeMetaBatch(R.EncodeMetaBatch({
+    { recipeId = 5001, name = "BigRecipe", matsConfirmed = true, reagents = reagents, locale = "enUS" },
+  }))
+  check("receiver sees provisional", entries and entries[1] and entries[1].matsConfirmed == false)
+  check("sender still complete", R.IsMetaComplete(R.GetMeta(5001)))
+end
+
+-- Unconfirmed legacy must not encode complete flats
+do
+  local legacy = { { itemID = 9, qty = 1, name = "Old" } }
+  local wire = R._EncodeReagents(legacy, { confirmed = false })
+  check("legacy unconfirmed empty wire", wire == "")
+end
+
+-- Merge: confirmed local not overwritten by provisional peer; pending not cleared
+do
+  GR.db.prof.recipeMeta = {}
+  R.StoreMeta(6001, {
+    source = "local",
+    name = "KeepMe",
+    reagents = {
+      { itemID = 1, qty = 1, slotId = 1, alts = { { itemID = 1 } } },
+      { itemID = 2, qty = 1, slotId = 2, alts = { { itemID = 2 } } },
+    },
+    matsConfirmed = true,
+  })
+  R._metaQueue[#R._metaQueue + 1] = 6001
+  -- mark pending
+  local pendingBefore = true
+  R:OnMetaUpdate("Peer-Realm", {
+    {
+      recipeId = 6001,
+      name = "KeepMe",
+      reagents = { { itemID = 1, qty = 1, slotId = 1, alts = { { itemID = 1 } } } },
+      matsConfirmed = false,
+      matsProvisional = true,
+    },
+  })
+  local meta = R.GetMeta(6001)
+  check("peer provisional keeps local mats", meta and #meta.reagents == 2)
+  check("peer provisional keeps confirmed", R.IsMatsConfirmed(meta))
+end
+
+-- Merge: 13 legacy → 12 freshly confirmed local replaces
+do
+  GR.db.prof.recipeMeta = {}
+  local legacy = {}
+  for i = 1, 13 do legacy[i] = { itemID = i, qty = 1, name = "L" .. i } end
+  GR.db.prof.recipeMeta[7001] = {
+    name = "Legacy",
+    reagents = legacy,
+    reagentsResolved = true,
+  }
+  local m = R.GetMeta(7001)
+  check("legacy flat provisional", R.IsMatsProvisional(m) and not R.IsMatsConfirmed(m))
+  local fresh = {}
+  for i = 1, 12 do
+    fresh[i] = { itemID = i, qty = 1, name = "N" .. i, slotId = i, alts = { { itemID = i } } }
+  end
+  R.StoreMeta(7001, {
+    source = "local",
+    name = "Legacy",
+    reagents = fresh,
+    matsConfirmed = true,
+  })
+  check("fresh local replaces legacy", R.IsMatsConfirmed(R.GetMeta(7001)) and #R.GetMeta(7001).reagents == 12)
+end
+
+-- CacheReagentName preserves alts / slotId
+do
+  GR.db.prof.recipeMeta = {}
+  R.StoreMeta(8001, {
+    source = "local",
+    name = "Named",
+    matsConfirmed = true,
+    reagents = {
+      {
+        itemID = 50,
+        qty = 1,
+        slotId = 3,
+        alts = { { itemID = 50 }, { itemID = 51, name = "Alt" } },
+      },
+    },
+  })
+  R.CacheReagentName(8001, 50, "Primary")
+  local r = R.GetMeta(8001).reagents[1]
+  check("cache keeps slotId", r.slotId == 3)
+  check("cache keeps alts", r.alts and #r.alts == 2)
+  check("cache sets name", r.name == "Primary")
+end
+
+-- Confirmed empty only with validated empty schematic path (StoreMeta explicit)
+do
+  GR.db.prof.recipeMeta = {}
+  R.StoreMeta(8002, { source = "local", name = "NoMats", reagents = {}, matsConfirmed = true })
+  check("confirmed empty complete", R.IsMetaComplete(R.GetMeta(8002)))
+  local enc = R.EncodeMetaBatch({
+    { recipeId = 8002, name = "NoMats", reagents = {}, matsConfirmed = true, locale = "enUS" },
+  })
+  local entries = R.DecodeMetaBatch(enc)
+  check("empty wire confirmed", entries and entries[1].matsConfirmed == true and #(entries[1].reagents or {}) == 0)
+end
+
+-- Stale hover token after leave
+do
+  local gen = R.BeginHover("mat", 42)
+  check("hover active", R.HoverMatches(gen, "mat", 42))
+  R.EndHover(gen)
+  check("hover cleared", not R.HoverMatches(gen, "mat", 42))
+  gen = R.BeginHover("recipe", 99)
+  R.ClearHover()
+  check("hover clear all", not R.HoverMatches(gen, "recipe", 99))
+end
+
+-- CanonicalMeta changes when alts change
+do
+  GR.db.prof.recipeMeta = {}
+  R.StoreMeta(9001, {
+    source = "local",
+    name = "Canon",
+    matsConfirmed = true,
+    locale = "enUS",
+    reagents = { { itemID = 1, qty = 1, slotId = 1, alts = { { itemID = 1 } } } },
+  })
+  local enc1 = R.EncodeMetaBatch({
+    { recipeId = 9001, name = "Canon", matsConfirmed = true, locale = "enUS",
+      reagents = R.GetMeta(9001).reagents },
+  })
+  R.StoreMeta(9001, {
+    source = "local",
+    name = "Canon",
+    matsConfirmed = true,
+    locale = "enUS",
+    reagents = { { itemID = 1, qty = 1, slotId = 1, alts = { { itemID = 1 }, { itemID = 2 } } } },
+  })
+  local enc2 = R.EncodeMetaBatch({
+    { recipeId = 9001, name = "Canon", matsConfirmed = true, locale = "enUS",
+      reagents = R.GetMeta(9001).reagents },
+  })
+  check("canonical alts change wire", enc1 ~= enc2)
+end
+
+-- Enchant spell tooltips (SetSpellByID + description / load)
+do
+  local tipLines = {}
+  local tipOwner = nil
+  local function tipHas(substr)
+    for i = 1, #tipLines do
+      if tipLines[i]:find(substr, 1, true) then return true end
+    end
+    return false
+  end
+  local function countLine(exact)
+    local n = 0
+    for i = 1, #tipLines do if tipLines[i] == exact then n = n + 1 end end
+    return n
+  end
+
+  _G.GameTooltip = {
+    SetOwner = function(_, owner) tipOwner = owner end,
+    SetSpellByID = function(_, id)
+      wipe(tipLines)
+      tipLines[1] = "Enchant Cloak - Minor Protection"
+      -- name only until description is available
+      return true
+    end,
+    SetHyperlink = function(_, link)
+      wipe(tipLines)
+      tipLines[1] = "Crafted Cloak"
+      tipLines[2] = "Armor 55"
+      return true
+    end,
+    AddLine = function(_, text)
+      if type(text) == "string" and text ~= "" then tipLines[#tipLines + 1] = text end
+    end,
+    Show = function() end,
+    Hide = function() wipe(tipLines) tipOwner = nil end,
+    NumLines = function() return #tipLines end,
+    GetOwner = function() return tipOwner end,
+  }
+  for i = 1, 20 do
+    _G["GameTooltipTextLeft" .. i] = {
+      GetText = function() return tipLines[i] end,
+    }
+  end
+  _G.GameTooltip_Hide = function()
+    wipe(tipLines)
+    tipOwner = nil
+  end
+
+  local descById = {
+    [13421] = "Enchant Cloak - Minor Protection\nPermanently enchant a cloak to give 10 additional armor.",
+    [99901] = "Enchant Cloak - Fire Resistance\nPermanently enchant a cloak to increase fire resistance by 7.",
+  }
+  local loadCalls = {}
+  _G.C_Spell = {
+    GetSpellDescription = function(id)
+      return descById[tonumber(id)]
+    end,
+    RequestLoadSpellData = function(id)
+      loadCalls[#loadCalls + 1] = tonumber(id)
+    end,
+  }
+
+  -- Thin guild meta: only id + name
+  GR.db.prof.recipeMeta = {}
+  GR.db.prof.recipeMeta[13421] = { name = "Enchant Cloak - Minor Protection" }
+  local owner = { name = "row13421" }
+  local crafters = { "Alice", "Bob" }
+  local append = { "1 crafts (output per craft unknown)", "Alice", "Bob" }
+  R.ResetSpellLoadRequestCount()
+  wipe(loadCalls)
+  local gen = R.BeginHover("recipe", 13421, { owner = owner, appendLines = append, recipeId = 13421 })
+  R.ShowRecipeResultTooltip(owner, 13421, nil, append)
+  check("thin 13421 effect armor visible", tipHas("10 additional armor"), table.concat(tipLines, " | "))
+  check("thin 13421 crafters once", countLine("Alice") == 1 and countLine("Bob") == 1)
+  check("thin 13421 not inventing resist", not tipHas("fire resistance"))
+
+  -- isEnchant without outputItemID
+  GR.db.prof.recipeMeta[13421] = { name = "Enchant Cloak - Minor Protection", isEnchant = true }
+  wipe(tipLines)
+  R.ShowRecipeResultTooltip(owner, 13421, nil, append)
+  check("enchant flag effect visible", tipHas("10 additional armor"))
+
+  -- Load-once: name only, then SPELL_DATA_LOAD_RESULT fills description
+  descById[13421] = nil
+  wipe(tipLines)
+  wipe(loadCalls)
+  R.ResetSpellLoadRequestCount()
+  R.ClearHover()
+  gen = R.BeginHover("recipe", 13421, { owner = owner, appendLines = append, recipeId = 13421 })
+  R.ShowRecipeResultTooltip(owner, 13421, nil, append)
+  check("load-once name first", tipHas("Minor Protection") and not tipHas("10 additional armor"))
+  check("load-once requested once", R.GetSpellLoadRequestCount() == 1 and #loadCalls == 1, tostring(R.GetSpellLoadRequestCount()))
+  -- Second show must not request again
+  R.ShowRecipeResultTooltip(owner, 13421, nil, append)
+  check("load-once still one request", R.GetSpellLoadRequestCount() == 1)
+  descById[13421] = "Enchant Cloak - Minor Protection\nPermanently enchant a cloak to give 10 additional armor."
+  if R._spellHoverOnEvent then
+    R._spellHoverOnEvent(nil, "SPELL_DATA_LOAD_RESULT", 13421, true)
+  end
+  check("load-once effect after event", tipHas("10 additional armor"), table.concat(tipLines, " | "))
+  check("load-once crafters after redraw", countLine("Alice") == 1 and countLine("Bob") == 1)
+  check("load-once counter stays 1", R.GetSpellLoadRequestCount() == 1)
+
+  -- Stale: switch to fire-resist; late 13421 load must not overwrite
+  GR.db.prof.recipeMeta[99901] = { name = "Enchant Cloak - Fire Resistance", isEnchant = true }
+  descById[99901] = "Enchant Cloak - Fire Resistance\nPermanently enchant a cloak to increase fire resistance by 7."
+  local owner2 = { name = "rowFire" }
+  local append2 = { "Carol" }
+  R.EndHover(gen)
+  local gen2 = R.BeginHover("recipe", 99901, { owner = owner2, appendLines = append2, recipeId = 99901 })
+  R.ShowRecipeResultTooltip(owner2, 99901, nil, append2)
+  check("fire resist shown", tipHas("fire resistance by 7"), table.concat(tipLines, " | "))
+  if R._spellHoverOnEvent then
+    R._spellHoverOnEvent(nil, "SPELL_DATA_LOAD_RESULT", 13421, true)
+  end
+  check("stale 13421 ignored", tipHas("fire resistance by 7") and not tipHas("10 additional armor"))
+
+  -- Crafted cloak counter-check: item path
+  GR.db.prof.recipeMeta[4242] = {
+    name = "Woolen Cloak",
+    outputItemID = 2584,
+    hyperlink = "|Hitem:2584:0:0:0|h[Woolen Cloak]|h",
+    isEnchant = false,
+  }
+  wipe(tipLines)
+  R.ClearHover()
+  R.BeginHover("recipe", 4242, { owner = owner, recipeId = 4242 })
+  R.ShowRecipeResultTooltip(owner, 4242, nil, nil)
+  check("crafted cloak item tooltip", tipHas("Crafted Cloak") and tipHas("Armor 55"))
+
+  _G.GameTooltip = nil
+  _G.C_Spell = nil
+  R.ClearHover()
 end
 
 print(string.format("%d failures", fails))
