@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Loot list no longer adds the same item again for every roll and pick in group loot
+- Items won with the normal group loot rolls are listed once, with the winner and their roll
 
 ## 0.12.2
 
