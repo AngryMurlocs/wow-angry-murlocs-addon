@@ -75,6 +75,37 @@ function LL.BuildRollPattern(fmt)
   return { pattern = table.concat(parts), order = order }
 end
 
+-- Own loot from chat. formats: the client's LOOT_ITEM_SELF and
+-- LOOT_ITEM_SELF_MULTIPLE, e.g. "You receive loot: %s." / "Ihr erhaltet Beute: %s.".
+-- Only a whole-line match with an item link counts, so group loot roll lines
+-- ("X has selected Greed for: ...", "X won: ...") and other players' loot never do.
+local function FormatToPattern(fmt)
+  local parts = { "^" }
+  local pos = 1
+  while pos <= #fmt do
+    local s, e, kind = fmt:find("%%%d*%$?([sd])", pos)
+    if not s then
+      parts[#parts + 1] = (fmt:sub(pos):gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"))
+      break
+    end
+    parts[#parts + 1] = (fmt:sub(pos, s - 1):gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"))
+    parts[#parts + 1] = kind == "s" and ".+" or "%d+"
+    pos = e + 1
+  end
+  parts[#parts + 1] = "$"
+  return table.concat(parts)
+end
+
+function LL.IsSelfLoot(msg, formats)
+  if type(msg) ~= "string" or not msg:find("|Hitem:", 1, true) then return false end
+  for _, fmt in ipairs(formats or {}) do
+    if type(fmt) == "string" and fmt ~= "" and msg:find(FormatToPattern(fmt)) then
+      return true
+    end
+  end
+  return false
+end
+
 -- Returns name, roll, lo, hi (numbers) or nil.
 function LL.ParseRoll(msg, rp)
   if type(msg) ~= "string" or not rp then return nil end

@@ -103,6 +103,19 @@ check("boss recorded", #ev.bosses == 1 and ev.bosses[1].encounterId == 663)
 grubb.LM._test.OnEncounterEnd(664, "Wipe", 0, 40, 0)
 check("failed encounter ignored", #ev.bosses == 1)
 
+-- Group loot: every roll line carries the item link and often no looter name.
+-- None of them may add the item again (seen live: one drop became 23 entries).
+for _, m in ipairs({
+  "Mira has selected Greed for: " .. HELM_LINK,
+  "You have selected Need for: " .. HELM_LINK,
+  "Greed Roll - 87 for " .. HELM_LINK .. " by Mira",
+  "Mira won: " .. HELM_LINK,
+  "Mira receives loot: " .. HELM_LINK .. ".",
+}) do
+  grubb.LM._test.OnChatLoot(m, "")
+end
+check("group loot roll lines add nothing", #ev.entries == 0, #ev.entries)
+
 grubb.LM._test.OnChatLoot("You receive loot: " .. HELM_LINK .. ".", "Grubb")
 check("own loot added", #ev.entries == 1 and ev.entries[1].itemId == HELM and ev.entries[1].encounterId == 663)
 mira.LM._test.OnChatLoot("You receive loot: " .. HELM_LINK .. ".", "Mira")

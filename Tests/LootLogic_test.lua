@@ -292,6 +292,34 @@ do
   check("roll end from the loot master", LL.CheckAuthorityMessage("LME", { from = "Mira", seq = 1 }, ctx))
 end
 
+-- Own loot from chat: only the client's own-loot lines count. Group loot rolls
+-- ("X has selected Greed", "Need Roll - 87 for ...", "X won: ...") must not.
+do
+  local LINK = "|cffa335ee|Hitem:16672::::::::60:::::|h[Stulpen der Elemente]|h|r"
+  local EN = { "You receive loot: %s.", "You receive loot: %sx%d." }
+  local DE = { "Ihr erhaltet Beute: %s.", "Ihr erhaltet Beute: %sx%d." }
+  check("own loot en", LL.IsSelfLoot("You receive loot: " .. LINK .. ".", EN))
+  check("own loot en multiple", LL.IsSelfLoot("You receive loot: " .. LINK .. "x2.", EN))
+  check("own loot de", LL.IsSelfLoot("Ihr erhaltet Beute: " .. LINK .. ".", DE))
+  local others = {
+    "Mira receives loot: " .. LINK .. ".",
+    "Mira won: " .. LINK,
+    "You won: " .. LINK,
+    "Mira has selected Greed for: " .. LINK,
+    "You have selected Need for: " .. LINK,
+    "Greed Roll - 87 for " .. LINK .. " by Mira",
+    "Bananamixa erhält Beute: " .. LINK .. ".",
+    "Bedarfswurf - 87 für " .. LINK .. " von Mira",
+  }
+  local leaked = 0
+  for _, m in ipairs(others) do
+    if LL.IsSelfLoot(m, EN) or LL.IsSelfLoot(m, DE) then leaked = leaked + 1 end
+  end
+  check("roll and other players' loot lines rejected", leaked == 0)
+  check("no formats or no message", not LL.IsSelfLoot("You receive loot: " .. LINK .. ".", {}) and not LL.IsSelfLoot(nil, EN))
+  check("format without a link rejected", not LL.IsSelfLoot("You receive loot: nothing.", EN))
+end
+
 print(string.format("\n%d failures", fails))
 if fails > 0 then
   error(fails .. " test failures")

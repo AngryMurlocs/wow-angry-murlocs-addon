@@ -337,12 +337,19 @@ local function OnLootOpened()
 end
 
 -- Own loot: "You receive loot: [item]." Items already taken from the loot
--- window are skipped once.
-local function OnChatLoot(msg, looter)
+-- window are skipped once. Only the client's own-loot lines count: group loot
+-- rolls write many lines with the item link and an empty looter name.
+local function SelfLootFormats()
+  return {
+    LOOT_ITEM_SELF or "You receive loot: %s.",
+    LOOT_ITEM_SELF_MULTIPLE or "You receive loot: %sx%d.",
+  }
+end
+
+local function OnChatLoot(msg)
   if not LM:IsMaster() then return end
-  msg, looter = U.Plain(msg), U.Plain(looter)
-  if not msg then return end
-  if looter and looter ~= "" and not U.IsSelfName(U.NormalizeName(looter)) then return end
+  msg = U.Plain(msg)
+  if not LL.IsSelfLoot(msg, SelfLootFormats()) then return end
   local link = msg:match("(|c%x+|Hitem:.-|h.-|h|r)") or msg:match("(|Hitem:.-|h.-|h)")
   local itemId = ItemIdFromLink(link)
   if not itemId then return end
