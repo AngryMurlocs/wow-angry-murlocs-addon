@@ -541,6 +541,20 @@ function U.EnsureScopeTable(scope)
     scope.prof.catalogEpoch = nil
   end
   scope.sync = scope.sync or {}
+  -- Additive workshop bag; never wipe existing entries/deliveries/chat.
+  local ws = scope.workshop
+  if type(ws) ~= "table" then
+    ws = {}
+    scope.workshop = ws
+  end
+  ws.schema = tonumber(ws.schema) or 1
+  ws.entries = type(ws.entries) == "table" and ws.entries or {}
+  ws.tombstones = type(ws.tombstones) == "table" and ws.tombstones or {}
+  ws.outbox = type(ws.outbox) == "table" and ws.outbox or {}
+  ws.chat = type(ws.chat) == "table" and ws.chat or {}
+  ws.deliveries = type(ws.deliveries) == "table" and ws.deliveries or {}
+  ws.ui = type(ws.ui) == "table" and ws.ui or {}
+  ws.nextSeq = math.max(1, math.floor(tonumber(ws.nextSeq) or 1))
   return scope
 end
 
