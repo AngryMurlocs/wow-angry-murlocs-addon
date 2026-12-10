@@ -484,6 +484,9 @@ function Options:ShowCategory(id)
     if host._amScroll and host._amScroll.SetVerticalScroll then
       host._amScroll:SetVerticalScroll(0)
     end
+    if T and T.StyleButtonsUnder then
+      T.StyleButtonsUnder(host)
+    end
   end
   ApplyContentWidths()
   if leavingLog then
@@ -946,6 +949,12 @@ function Options:AttachPanel(parent)
     end, function(v)
       GR.db.privacy.shareProfessions = v and true or false
       GR:SendMessage("SHARE_PROF_CHANGED")
+    end)
+    H.Check("OPT_SHARE_WORKSHOP", function()
+      return GR.db.privacy.shareWorkshop
+    end, function(v)
+      GR.db.privacy.shareWorkshop = v and true or false
+      GR:SendMessage("SHARE_WORKSHOP_CHANGED")
     end)
     H.Check("OPT_SHARE_DEATH", function()
       return GR.db.privacy.shareDeath

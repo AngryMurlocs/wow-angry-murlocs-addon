@@ -66,6 +66,7 @@ local function EnsureMinimapButton()
 
   local parent = Minimap or UIParent
   minimapBtn = CreateFrame("Button", "AngryMurlocsMinimapButton", parent)
+  minimapBtn._amSkipButtonStyle = true
   minimapBtn:SetSize(31, 31)
   minimapBtn:SetFrameStrata("MEDIUM")
   minimapBtn:SetFrameLevel(8)

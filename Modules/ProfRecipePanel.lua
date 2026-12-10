@@ -1558,8 +1558,39 @@ local function EnsureCatalog(parent)
   matsLabel:SetPoint("LEFT", catalog.matsBringCb, "RIGHT", 2, 0)
   matsLabel:SetText(U.L("PROF_RECIPE_MATS_BRING_CB"))
 
+  catalog.workshopBtn = CreateFrame("Button", nil, actionBar, "UIPanelButtonTemplate")
+  catalog.workshopBtn:SetSize(100, 22)
+  catalog.workshopBtn:SetPoint("BOTTOMRIGHT", -244, 6)
+  catalog.workshopBtn:SetText(U.L("WORKSHOP_FROM_RECIPE"))
+  catalog.workshopBtn:SetScript("OnClick", function()
+    local recipeId = state.selectedId
+    local profKey = state.profKey
+    if not recipeId or not profKey then return end
+    local R = Recipes()
+    local meta = R and R.GetMeta and R.GetMeta(recipeId)
+    local title = (meta and meta.name) or string.format(U.L("PROF_RECIPE_ID"), recipeId)
+    local itemId = meta and meta.outputItemID
+    if UI.CloseRecipeCatalog then UI:CloseRecipeCatalog(false) end
+    if UI.OpenWorkshopPrefill then
+      local opts = {
+        kind = "help",
+        title = title,
+        profKey = profKey,
+        recipeId = recipeId,
+        itemId = tonumber(itemId),
+        deliveryMethod = "mail",
+      }
+      if not tonumber(itemId) then
+        opts.preset = "enchant"
+        opts.noItem = true
+        opts.deliveryMethod = nil
+      end
+      UI.OpenWorkshopPrefill(opts)
+    end
+  end)
+
   catalog.whisperBtn = CreateFrame("Button", nil, actionBar, "UIPanelButtonTemplate")
-  catalog.whisperBtn:SetSize(120, 22)
+  catalog.whisperBtn:SetSize(110, 22)
   catalog.whisperBtn:SetPoint("BOTTOMRIGHT", -128, 6)
   catalog.whisperBtn:SetText(U.L("PROF_WHISPER"))
   catalog.whisperBtn:SetScript("OnClick", OpenWhisper)
@@ -1674,6 +1705,9 @@ local function EnsureCatalog(parent)
   cancelBtn:SetText(U.L("PROF_RECIPE_CANCEL"))
   cancelBtn:SetScript("OnClick", HidePreview)
 
+  if T and T.StyleButtonsUnder then
+    T.StyleButtonsUnder(catalog)
+  end
   return catalog
 end
 

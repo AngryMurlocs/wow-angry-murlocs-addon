@@ -1001,6 +1001,7 @@ local function EnsurePopup()
   passBtn:SetSize(80, 24)
   passBtn:SetPoint("RIGHT", rollBtn, "LEFT", -6, 0)
   passBtn:SetText(U.L("LOOT_POPUP_PASS"))
+  if T and T.StyleButton then T.StyleButton(passBtn) end
   passBtn:SetScript("OnClick", function() popup:Hide() end)
 
   popup:SetScript("OnUpdate", function(self, elapsed)
@@ -1148,6 +1149,7 @@ local function Button(parent, key, w, onClick)
   b:SetSize(w, 22)
   b:SetText(U.L(key))
   b:SetScript("OnClick", onClick)
+  if T and T.StyleButton then T.StyleButton(b) end
   return b
 end
 

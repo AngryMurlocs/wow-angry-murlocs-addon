@@ -63,6 +63,7 @@ local defaults = {
     suppressInBg = true,
     suppressInInstance = false,
     shareProfessions = true,
+    shareWorkshop = false,
     shareDeath = true,
     shareLevelUp = true,
     shareSightings = true,
@@ -526,6 +527,19 @@ SlashCmdList["ANGRYMURLOCS"] = function(msg)
     db.privacy.shareProfessions = false
     U.Print(U.L("SHARE_PROF_OFF"))
     GR:SendMessage("SHARE_PROF_CHANGED")
+    return
+  end
+
+  local wsArg = lower:match("^ws%s+(.+)$") or lower:match("^workshop%s+(.+)$")
+  if wsArg then
+    local ui = GR:GetModule("UI")
+    if wsArg == "demo" or wsArg == "demo raid" then
+      if ui and ui.WorkshopOpenDemo then ui.WorkshopOpenDemo("raid") end
+    elseif wsArg == "demo item" then
+      if ui and ui.WorkshopOpenDemo then ui.WorkshopOpenDemo("item") end
+    else
+      U.Print(U.L("HELP"))
+    end
     return
   end
 

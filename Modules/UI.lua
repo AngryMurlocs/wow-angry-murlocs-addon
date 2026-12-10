@@ -8,6 +8,7 @@ local frame
 local generalPanel
 local profPanel
 local wantedPanel
+local raidsPanel
 local optPanel
 local adminPanel
 local adminEvents
@@ -45,11 +46,13 @@ local profPage = 1
 local profSortBy = "online" -- online | name
 local profMemberChrome = {} -- members chrome hidden while catalog / other sub-tab
 local profSearchChrome = {}
-local profSubTab = "members" -- members | search
+local profSubTab = "members" -- board | members | search
 local profSubBtnMembers
 local profSubBtnSearch
 local membersHost
 local searchHost
+-- boardHost + board sub-btn live here to stay under BuildProfPanel's 60-upvalue limit
+local workshopChrome = { boardHost = nil, btnBoard = nil }
 local searchFilterBox
 local searchProfKey = ""
 local searchRows = {}
@@ -101,9 +104,13 @@ local TAB_TITLES = {
   general = "TAB_GENERAL",
   prof = "TAB_PROF",
   wanted = "TAB_WANTED",
+  raids = "TAB_RAIDS",
   opt = "TAB_OPT",
   admin = "TAB_ADMIN",
 }
+
+local FOR_YOU_ROWS = 4
+local FOR_YOU_ROW_H = 44
 
 -- Hide Admin while the panel is only a placeholder. Keep officer gate for later.
 local ADMIN_TAB_ENABLED = false
@@ -349,8 +356,14 @@ local function ScheduleProfViewRefresh()
       UI:RefreshRecipeCatalog()
       return
     end
-    if (profSubTab or "members") == "search" then
+    local mode = profSubTab or "members"
+    if mode == "search" then
       UI:RefreshSearchList()
+    elseif mode == "board" then
+      if UI.RefreshWorkshopBoard then UI.RefreshWorkshopBoard() end
+      if UI.RefreshWorkshopDetail and UI.IsWorkshopDetailOpen and UI.IsWorkshopDetailOpen() then
+        UI.RefreshWorkshopDetail()
+      end
     else
       UI:RefreshList()
     end
@@ -368,7 +381,25 @@ local function FormatActivityLine(entry)
   if type(entry) == "string" then return entry end
   local player = U.ShortName(entry.player or "?")
   local age = FormatRelAge(entry.at or 0)
-  return string.format(U.L("GENERAL_FEED_LINE"), KindLabel(entry.kind), player, age)
+  local detail
+  local kind = entry.kind
+  if kind == "lvl" then
+    detail = string.format(U.L("GENERAL_ACT_LVL"), player, tonumber(entry.level) or 0)
+  elseif kind == "sight" then
+    detail = string.format(U.L("GENERAL_ACT_SIGHT"), player, tostring(entry.zone or "?"),
+      U.ShortName(entry.reporter or "?"))
+  elseif kind == "death" then
+    detail = string.format(U.L("GENERAL_ACT_DEATH"), player)
+  elseif kind == "wanted_own" then
+    detail = string.format(U.L("GENERAL_ACT_WANTED_OWN"), player, tonumber(entry.level) or 0,
+      U.ShortName(entry.origin or "?"))
+  elseif kind == "wanted" then
+    detail = string.format(U.L("GENERAL_ACT_WANTED"), player, tonumber(entry.level) or 0,
+      U.ShortName(entry.origin or "?"))
+  else
+    detail = string.format("%s · %s", KindLabel(kind), player)
+  end
+  return string.format("%s · %s", detail, age)
 end
 
 local function ActivitySame(a, b)
@@ -571,6 +602,16 @@ local function ApplyBottomLayout()
   if gen.statusHdr then
     if showDetails then gen.statusHdr:Show() else gen.statusHdr:Hide() end
   end
+  local function ShowHide(frame, on)
+    if not frame then return end
+    if on then frame:Show() else frame:Hide() end
+  end
+  ShowHide(gen.cardActive, showDetails)
+  ShowHide(gen.cardPins, showDetails)
+  ShowHide(gen.cardWanted, showDetails)
+  ShowHide(gen.posBtn, showDetails)
+  ShowHide(gen.pinsBtn, showDetails)
+  ShowHide(gen.syncBtn, showDetails)
   if gen.detailsProto then
     if showDetails then gen.detailsProto:Show() else gen.detailsProto:Hide() end
   end
@@ -597,7 +638,8 @@ local function ApplyBottomLayout()
     local h1 = (gen.detailsProto and gen.detailsProto:GetStringHeight()) or 12
     local h2 = (gen.detailsWanted and gen.detailsWanted:GetStringHeight()) or 12
     local h3 = (gen.detailsShares and gen.detailsShares:GetStringHeight()) or 12
-    contentH = math.max(58, 16 + 4 + h1 + 4 + h2 + 4 + h3 + 10)
+    -- hdr + cards(48) + gap + action btns(22) + gap + 3 text lines
+    contentH = math.max(160, 18 + 48 + 8 + 22 + 8 + h1 + 4 + h2 + 4 + h3 + 12)
   else
     if gen.helpText then
       gen.helpText:SetWidth(innerW)
@@ -794,6 +836,77 @@ local function ApplyWantedCards(wanted, needTop)
   end
 end
 
+local function ForYouItemLabel(itemId)
+  itemId = tonumber(itemId)
+  if not itemId then return "" end
+  local R = GR:GetModule("ProfRecipes")
+  if R and R.ResolveItemName then
+    local name = select(1, R.ResolveItemName(itemId, nil))
+    if name and name ~= "" then return name end
+  end
+  if type(C_Item) == "table" and type(C_Item.GetItemNameByID) == "function" then
+    local ok, name = pcall(C_Item.GetItemNameByID, itemId)
+    if ok and type(name) == "string" and name ~= "" then return name end
+  end
+  return string.format(U.L("WORKSHOP_ITEM_ID"), itemId)
+end
+
+local function ForYouIcon(itemId)
+  itemId = tonumber(itemId)
+  if itemId and type(C_Item) == "table" and type(C_Item.GetItemIconByID) == "function" then
+    local ok, tex = pcall(C_Item.GetItemIconByID, itemId)
+    if ok and tex then return tex end
+  end
+  return "Interface\\Icons\\INV_Misc_Bag"
+end
+
+local function ApplyForYouCards()
+  if not gen.forYouRows then return end
+  local WL = GR.WorkshopLogic
+  local list = {}
+  if WL and WL.ListForYou then
+    local scope = U.GetScopeDB and U.GetScopeDB()
+    if scope then
+      if U.EnsureScopeTable then U.EnsureScopeTable(scope) end
+      local ws = WL.Ensure(scope.workshop)
+      local me = U.NormalizeName and U.NormalizeName(U.PlayerName and U.PlayerName() or "") or ""
+      list = WL.ListForYou(ws, me) or {}
+    end
+  end
+  if gen.forYouEmpty then
+    if #list == 0 then gen.forYouEmpty:Show() else gen.forYouEmpty:Hide() end
+  end
+  for i = 1, FOR_YOU_ROWS do
+    local row = gen.forYouRows[i]
+    local e = list[i]
+    if row and e then
+      row.entryId = e.id
+      local itemId = tonumber(e.itemId)
+      if (not itemId) and type(e.items) == "table" and e.items[1] then
+        itemId = tonumber(e.items[1].itemId)
+      end
+      row.icon:SetTexture(ForYouIcon(itemId))
+      local title = (UI.WorkshopDisplayTitle and UI.WorkshopDisplayTitle(e)) or (e.title or "")
+      row.titleFS:SetText(title)
+      if T and T.SetTextColor then T.SetTextColor(row.titleFS, T.GOLD) end
+      local meKey = WL.CharKey and WL.CharKey(U.PlayerName and U.PlayerName() or "") or ""
+      local mine = e.assignees and meKey and e.assignees[meKey]
+      if e.targetQty and mine then
+        local qty = math.max(0, math.floor(tonumber(mine.pledged) or 0))
+        local name = ForYouItemLabel(itemId)
+        if name == "" then name = string.format(U.L("WORKSHOP_ITEM_ID"), itemId or 0) end
+        row.metaFS:SetText(string.format(U.L("GENERAL_YOUR_PLEDGE"), qty, name))
+      else
+        row.metaFS:SetText(U.L("GENERAL_YOUR_SIGNUP"))
+      end
+      row:Show()
+    elseif row then
+      row.entryId = nil
+      row:Hide()
+    end
+  end
+end
+
 local function ApplyFeedLines()
   if not gen.feedLines then return end
   local count = #activity
@@ -895,6 +1008,7 @@ function UI:RefreshGeneral()
 
   ApplyPrivacyButtons()
   UI:UpdateSyncButtons()
+  ApplyForYouCards()
   ApplyFeedLines()
 end
 
@@ -957,6 +1071,7 @@ local function BuildGeneralPanel(parent)
   gen.guildText:SetJustifyH("LEFT")
 
   gen.discordBtn = CreateFrame("Button", nil, parent)
+  gen.discordBtn._amSkipButtonStyle = true
   gen.discordBtn:SetSize(32, 32)
   gen.discordBtn:SetPoint("TOPRIGHT", -T.INSET, -2)
   gen.discordBtn:SetNormalTexture("Interface\\AddOns\\AngryMurlocs\\Media\\Discord")
@@ -979,74 +1094,90 @@ local function BuildGeneralPanel(parent)
   gen.syncText:SetJustifyH("LEFT")
   T.SetTextColor(gen.syncText, T.MUTED)
 
-  -- B) Status cards
-  local cardW = 196
-  local cardH = 58
-  local cardY = -22 - T.GAP
-  gen.cardActive = T.StatusCard(parent, cardW, cardH)
-  gen.cardActive:SetPoint("TOPLEFT", T.INSET, cardY)
-  gen.cardActive.label:SetText(U.L("GENERAL_CARD_ACTIVE"))
-  gen.cardActive:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:SetText(U.L("GENERAL_CARD_ACTIVE_TIP"), nil, nil, nil, nil, true)
-    GameTooltip:Show()
-  end)
-  gen.cardActive:SetScript("OnLeave", GameTooltip_Hide)
+  -- B) For you (workshop pledges only)
+  local forYouY = -22 - T.GAP
+  gen.forYouHdr = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  gen.forYouHdr:SetPoint("TOPLEFT", T.INSET, forYouY)
+  gen.forYouHdr:SetText(U.L("GENERAL_FOR_YOU"))
+  T.SetTextColor(gen.forYouHdr, T.GOLD)
 
-  gen.cardPins = T.StatusCard(parent, cardW, cardH)
-  gen.cardPins:SetPoint("LEFT", gen.cardActive, "RIGHT", T.INSET, 0)
-  gen.cardPins.label:SetText(U.L("GENERAL_CARD_PINS"))
-  gen.cardPins:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:SetText(U.L("GENERAL_CARD_PINS_TIP"), nil, nil, nil, nil, true)
-    GameTooltip:Show()
-  end)
-  gen.cardPins:SetScript("OnLeave", GameTooltip_Hide)
+  gen.forYouHost = CreateFrame("Frame", nil, parent)
+  gen.forYouHost:SetPoint("TOPLEFT", T.INSET, forYouY - 18)
+  gen.forYouHost:SetPoint("TOPRIGHT", -T.INSET, forYouY - 18)
+  gen.forYouHost:SetHeight(FOR_YOU_ROWS * FOR_YOU_ROW_H)
 
-  gen.cardWanted = T.StatusCard(parent, cardW, cardH)
-  gen.cardWanted:SetPoint("LEFT", gen.cardPins, "RIGHT", T.INSET, 0)
-  gen.cardWanted.label:SetText(U.L("GENERAL_CARD_WANTED"))
-  gen.cardWanted:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-    GameTooltip:SetText(U.L("GENERAL_CARD_WANTED_TIP"), nil, nil, nil, nil, true)
-    GameTooltip:Show()
-  end)
-  gen.cardWanted:SetScript("OnLeave", GameTooltip_Hide)
+  gen.forYouRows = {}
+  for i = 1, FOR_YOU_ROWS do
+    local row = CreateFrame("Frame", nil, gen.forYouHost)
+    row:SetHeight(FOR_YOU_ROW_H - 4)
+    row:SetPoint("TOPLEFT", 0, -((i - 1) * FOR_YOU_ROW_H))
+    row:SetPoint("TOPRIGHT", 0, -((i - 1) * FOR_YOU_ROW_H))
+    T.ApplyPanelBackdrop(row, T.BG_ALT)
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(28, 28)
+    row.icon:SetPoint("LEFT", 6, 0)
+    row.icon:SetTexture("Interface\\Icons\\INV_Misc_Bag")
+    row.goBtn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    row.goBtn:SetSize(110, 22)
+    row.goBtn:SetPoint("RIGHT", -6, 0)
+    row.goBtn:SetText(U.L("GENERAL_TO_JOB"))
+    row.goBtn:SetScript("OnClick", function()
+      if not row.entryId then return end
+      if UI.OpenWorkshopEntry then
+        UI.OpenWorkshopEntry(row.entryId, { returnTo = "general" })
+      end
+    end)
+    row.titleFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    row.titleFS:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 8, 2)
+    row.titleFS:SetPoint("RIGHT", row.goBtn, "LEFT", -8, 0)
+    row.titleFS:SetJustifyH("LEFT")
+    row.titleFS:SetWordWrap(false)
+    row.metaFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.metaFS:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 8, -2)
+    row.metaFS:SetPoint("RIGHT", row.goBtn, "LEFT", -8, 0)
+    row.metaFS:SetJustifyH("LEFT")
+    row.metaFS:SetWordWrap(false)
+    T.SetTextColor(row.metaFS, T.TEXT_BODY or T.TEXT)
+    row:Hide()
+    gen.forYouRows[i] = row
+  end
 
-  -- C) Quick actions
-  local actionY = cardY - cardH - T.GAP
-  gen.posBtn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-  gen.posBtn:SetSize(200, 22)
-  gen.posBtn:SetPoint("TOPLEFT", T.INSET, actionY)
-  gen.posBtn:SetScript("OnClick", function()
-    if not GR.db or not GR.db.privacy then return end
-    GR.db.privacy.sharePosition = not GR.db.privacy.sharePosition
-    GR:SendMessage("SHARE_POS_CHANGED")
-    UI:RefreshGeneral()
-  end)
+  gen.forYouEmpty = gen.forYouHost:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  gen.forYouEmpty:SetPoint("TOPLEFT", 4, -4)
+  gen.forYouEmpty:SetText(U.L("GENERAL_FOR_YOU_EMPTY"))
 
-  gen.pinsBtn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-  gen.pinsBtn:SetSize(200, 22)
-  gen.pinsBtn:SetPoint("LEFT", gen.posBtn, "RIGHT", T.INSET, 0)
-  gen.pinsBtn:SetScript("OnClick", function()
-    if not GR.db or not GR.db.map then return end
-    GR.db.map.showPins = not GR.db.map.showPins
-    GR:SendMessage("MAP_SETTINGS_CHANGED")
-    UI:RefreshGeneral()
-  end)
+  -- C) Guild news feed (existing PushActivity pipeline)
+  local feedHdrY = forYouY - 18 - (FOR_YOU_ROWS * FOR_YOU_ROW_H) - T.GAP
+  gen.feedHdr = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  gen.feedHdr:SetPoint("TOPLEFT", T.INSET, feedHdrY)
+  gen.feedHdr:SetText(U.L("GENERAL_FEED"))
+  T.SetTextColor(gen.feedHdr, T.GOLD)
 
-  gen.syncBtn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-  gen.syncBtn:SetSize(180, 22)
-  gen.syncBtn:SetPoint("LEFT", gen.pinsBtn, "RIGHT", T.INSET, 0)
-  gen.syncBtn:SetText(U.L("GENERAL_SYNC"))
-  gen.syncBtn._amIsGeneralSync = true
-  gen.syncBtn:SetScript("OnClick", function()
-    UI:RunGuildDataSync()
-    UI:RefreshGeneral()
-  end)
-  UI:RegisterSyncButton(gen.syncBtn)
+  gen.feedTopY = feedHdrY - 16
+  gen.feedScroll = CreateFrame("ScrollFrame", "AngryMurlocsFeedScroll", parent, "UIPanelScrollFrameTemplate")
+  gen.feedScroll:SetPoint("TOPLEFT", T.INSET, gen.feedTopY)
+  gen.feedScroll:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -28, 32)
 
-  -- Bottom: Details / Hilfe buttons + shared panel (status XOR commands)
+  gen.feedChild = CreateFrame("Frame", nil, gen.feedScroll)
+  gen.feedChild:SetSize(560, FEED_ROWS * FEED_LINE_H)
+  gen.feedScroll:SetScrollChild(gen.feedChild)
+
+  gen.feedLines = {}
+  for i = 1, FEED_ROWS do
+    local fs = gen.feedChild:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    fs:SetPoint("TOPLEFT", 0, -((i - 1) * FEED_LINE_H))
+    fs:SetWidth(540)
+    fs:SetJustifyH("LEFT")
+    T.SetTextColor(fs, T.TEXT_BODY or T.TEXT)
+    fs:Hide()
+    gen.feedLines[i] = fs
+  end
+
+  gen.feedEmpty = gen.feedChild:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  gen.feedEmpty:SetPoint("TOPLEFT", 0, 0)
+  gen.feedEmpty:SetText(U.L("GENERAL_FEED_EMPTY"))
+
+  -- Bottom: Details / Help (+ status cards & quick actions live inside Details)
   gen.bottomPanel = CreateFrame("Frame", nil, parent)
   gen.bottomPanel:SetHeight(58)
   T.ApplyPanelBackdrop(gen.bottomPanel, T.BG_ALT)
@@ -1057,7 +1188,7 @@ local function BuildGeneralPanel(parent)
   gen.bottomScroll:SetPoint("BOTTOMRIGHT", -24, 4)
 
   gen.bottomChild = CreateFrame("Frame", nil, gen.bottomScroll)
-  gen.bottomChild:SetSize(520, 58)
+  gen.bottomChild:SetSize(520, 200)
   gen.bottomScroll:SetScrollChild(gen.bottomChild)
 
   local contentParent = gen.bottomChild
@@ -1065,10 +1196,72 @@ local function BuildGeneralPanel(parent)
   gen.statusHdr = contentParent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   gen.statusHdr:SetPoint("TOPLEFT", T.INSET, -2)
   gen.statusHdr:SetText(U.L("GENERAL_STATUS_HDR"))
-  T.SetTextColor(gen.statusHdr, T.ACCENT)
+  T.SetTextColor(gen.statusHdr, T.GOLD)
+
+  local cardW, cardH = 160, 48
+  gen.cardActive = T.StatusCard(contentParent, cardW, cardH)
+  gen.cardActive:SetPoint("TOPLEFT", gen.statusHdr, "BOTTOMLEFT", 0, -6)
+  gen.cardActive.label:SetText(U.L("GENERAL_CARD_ACTIVE"))
+  gen.cardActive:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(U.L("GENERAL_CARD_ACTIVE_TIP"), nil, nil, nil, nil, true)
+    GameTooltip:Show()
+  end)
+  gen.cardActive:SetScript("OnLeave", GameTooltip_Hide)
+
+  gen.cardPins = T.StatusCard(contentParent, cardW, cardH)
+  gen.cardPins:SetPoint("LEFT", gen.cardActive, "RIGHT", T.INSET, 0)
+  gen.cardPins.label:SetText(U.L("GENERAL_CARD_PINS"))
+  gen.cardPins:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(U.L("GENERAL_CARD_PINS_TIP"), nil, nil, nil, nil, true)
+    GameTooltip:Show()
+  end)
+  gen.cardPins:SetScript("OnLeave", GameTooltip_Hide)
+
+  gen.cardWanted = T.StatusCard(contentParent, cardW, cardH)
+  gen.cardWanted:SetPoint("LEFT", gen.cardPins, "RIGHT", T.INSET, 0)
+  gen.cardWanted.label:SetText(U.L("GENERAL_CARD_WANTED"))
+  gen.cardWanted:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(U.L("GENERAL_CARD_WANTED_TIP"), nil, nil, nil, nil, true)
+    GameTooltip:Show()
+  end)
+  gen.cardWanted:SetScript("OnLeave", GameTooltip_Hide)
+
+  gen.posBtn = CreateFrame("Button", nil, contentParent, "UIPanelButtonTemplate")
+  gen.posBtn:SetSize(160, 22)
+  gen.posBtn:SetPoint("TOPLEFT", gen.cardActive, "BOTTOMLEFT", 0, -8)
+  gen.posBtn:SetScript("OnClick", function()
+    if not GR.db or not GR.db.privacy then return end
+    GR.db.privacy.sharePosition = not GR.db.privacy.sharePosition
+    GR:SendMessage("SHARE_POS_CHANGED")
+    UI:RefreshGeneral()
+  end)
+
+  gen.pinsBtn = CreateFrame("Button", nil, contentParent, "UIPanelButtonTemplate")
+  gen.pinsBtn:SetSize(160, 22)
+  gen.pinsBtn:SetPoint("LEFT", gen.posBtn, "RIGHT", T.INSET, 0)
+  gen.pinsBtn:SetScript("OnClick", function()
+    if not GR.db or not GR.db.map then return end
+    GR.db.map.showPins = not GR.db.map.showPins
+    GR:SendMessage("MAP_SETTINGS_CHANGED")
+    UI:RefreshGeneral()
+  end)
+
+  gen.syncBtn = CreateFrame("Button", nil, contentParent, "UIPanelButtonTemplate")
+  gen.syncBtn:SetSize(160, 22)
+  gen.syncBtn:SetPoint("LEFT", gen.pinsBtn, "RIGHT", T.INSET, 0)
+  gen.syncBtn:SetText(U.L("GENERAL_SYNC"))
+  gen.syncBtn._amIsGeneralSync = true
+  gen.syncBtn:SetScript("OnClick", function()
+    UI:RunGuildDataSync()
+    UI:RefreshGeneral()
+  end)
+  UI:RegisterSyncButton(gen.syncBtn)
 
   gen.detailsProto = contentParent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  gen.detailsProto:SetPoint("TOPLEFT", gen.statusHdr, "BOTTOMLEFT", 0, -4)
+  gen.detailsProto:SetPoint("TOPLEFT", gen.posBtn, "BOTTOMLEFT", 0, -8)
   gen.detailsProto:SetJustifyH("LEFT")
 
   gen.detailsWanted = contentParent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -1082,7 +1275,7 @@ local function BuildGeneralPanel(parent)
   gen.commandsHdr = contentParent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   gen.commandsHdr:SetPoint("TOPLEFT", T.INSET, -2)
   gen.commandsHdr:SetText(U.L("GENERAL_COMMANDS_HDR"))
-  T.SetTextColor(gen.commandsHdr, T.ACCENT)
+  T.SetTextColor(gen.commandsHdr, T.GOLD)
   gen.commandsHdr:Hide()
 
   gen.helpText = contentParent:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -1120,35 +1313,6 @@ local function BuildGeneralPanel(parent)
   gen.helpBtn:SetScript("OnClick", function()
     SetBottomMode("help")
   end)
-
-  -- D) Activity fills remaining space
-  local feedHdr = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  feedHdr:SetPoint("TOPLEFT", T.INSET, actionY - 22 - T.GAP)
-  feedHdr:SetText(U.L("GENERAL_FEED"))
-  T.SetTextColor(feedHdr, T.ACCENT)
-
-  gen.feedTopY = actionY - 22 - T.GAP - 16
-  gen.feedScroll = CreateFrame("ScrollFrame", "AngryMurlocsFeedScroll", parent, "UIPanelScrollFrameTemplate")
-  gen.feedScroll:SetPoint("TOPLEFT", T.INSET, gen.feedTopY)
-  gen.feedScroll:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -28, 32)
-
-  gen.feedChild = CreateFrame("Frame", nil, gen.feedScroll)
-  gen.feedChild:SetSize(560, FEED_ROWS * FEED_LINE_H)
-  gen.feedScroll:SetScrollChild(gen.feedChild)
-
-  gen.feedLines = {}
-  for i = 1, FEED_ROWS do
-    local fs = gen.feedChild:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    fs:SetPoint("TOPLEFT", 0, -((i - 1) * FEED_LINE_H))
-    fs:SetWidth(540)
-    fs:SetJustifyH("LEFT")
-    fs:Hide()
-    gen.feedLines[i] = fs
-  end
-
-  gen.feedEmpty = gen.feedChild:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  gen.feedEmpty:SetPoint("TOPLEFT", 0, 0)
-  gen.feedEmpty:SetText(U.L("GENERAL_FEED_EMPTY"))
 
   if not gen.bottomMode then
     gen.bottomMode = "closed"
@@ -1474,24 +1638,29 @@ end
 local function MarkProfSubTabs()
   local mode = profSubTab or "members"
   if T and T.StyleTabButton then
+    if workshopChrome.btnBoard then T.StyleTabButton(workshopChrome.btnBoard, mode == "board") end
     T.StyleTabButton(profSubBtnMembers, mode == "members")
     T.StyleTabButton(profSubBtnSearch, mode == "search")
-  else
-    if profSubBtnMembers then
-      if mode == "members" then
-        if profSubBtnMembers.LockHighlight then profSubBtnMembers:LockHighlight() end
-      else
-        if profSubBtnMembers.UnlockHighlight then profSubBtnMembers:UnlockHighlight() end
-      end
-    end
-    if profSubBtnSearch then
-      if mode == "search" then
-        if profSubBtnSearch.LockHighlight then profSubBtnSearch:LockHighlight() end
-      else
-        if profSubBtnSearch.UnlockHighlight then profSubBtnSearch:UnlockHighlight() end
-      end
-    end
   end
+end
+
+local function WorkshopUiBag()
+  local scope = U.GetScopeDB and U.GetScopeDB()
+  if not scope then return nil end
+  if U.EnsureScopeTable then U.EnsureScopeTable(scope) end
+  return scope.workshop and scope.workshop.ui
+end
+
+local function PersistProfSubTab(id)
+  local ui = WorkshopUiBag()
+  if ui then ui.lastSubTab = id end
+end
+
+local function SavedProfSubTab()
+  local ui = WorkshopUiBag()
+  local id = ui and ui.lastSubTab
+  if id == "board" or id == "members" or id == "search" then return id end
+  return nil
 end
 
 local function SplitPrimarySecondary(list)
@@ -1560,22 +1729,38 @@ local function WireProfIconButton(btn, row)
 end
 
 local function BuildProfPanel(parent)
-  -- Sub-tabs (fixed position/width)
+  -- Sub-tabs: board | members (crafters) | search
+  workshopChrome.btnBoard = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+  workshopChrome.btnBoard:SetSize(120, 20)
+  workshopChrome.btnBoard:SetPoint("TOPLEFT", T.INSET, -2)
+  workshopChrome.btnBoard:SetText(U.L("PROF_SUB_BOARD"))
+  workshopChrome.btnBoard:SetScript("OnClick", function()
+    UI:ShowProfSubTab("board")
+  end)
+
   profSubBtnMembers = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-  profSubBtnMembers:SetSize(120, 20)
-  profSubBtnMembers:SetPoint("TOPLEFT", T.INSET, -2)
+  profSubBtnMembers:SetSize(100, 20)
+  profSubBtnMembers:SetPoint("LEFT", workshopChrome.btnBoard, "RIGHT", 4, 0)
   profSubBtnMembers:SetText(U.L("PROF_SUB_MEMBERS"))
   profSubBtnMembers:SetScript("OnClick", function()
     UI:ShowProfSubTab("members")
   end)
 
   profSubBtnSearch = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-  profSubBtnSearch:SetSize(120, 20)
-  profSubBtnSearch:SetPoint("LEFT", profSubBtnMembers, "RIGHT", 6, 0)
+  profSubBtnSearch:SetSize(110, 20)
+  profSubBtnSearch:SetPoint("LEFT", profSubBtnMembers, "RIGHT", 4, 0)
   profSubBtnSearch:SetText(U.L("PROF_SUB_SEARCH"))
   profSubBtnSearch:SetScript("OnClick", function()
     UI:ShowProfSubTab("search")
   end)
+
+  workshopChrome.boardHost = CreateFrame("Frame", nil, parent)
+  workshopChrome.boardHost:SetPoint("TOPLEFT", 0, -26)
+  workshopChrome.boardHost:SetPoint("BOTTOMRIGHT", 0, 0)
+  workshopChrome.boardHost:Hide()
+  if UI.AttachWorkshopBoard then
+    UI.AttachWorkshopBoard(workshopChrome.boardHost)
+  end
 
   membersHost = CreateFrame("Frame", nil, parent)
   membersHost:SetPoint("TOPLEFT", 0, -26)
@@ -2085,6 +2270,17 @@ local function BuildAdminPanel(parent)
   hint:SetText(U.L("ADMIN_PLACEHOLDER"))
 end
 
+local function BuildRaidsPanel(parent)
+  local hint = parent:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+  hint:SetPoint("TOPLEFT", 12, -16)
+  hint:SetPoint("TOPRIGHT", -12, -16)
+  hint:SetJustifyH("LEFT")
+  hint:SetJustifyV("TOP")
+  if hint.SetWordWrap then hint:SetWordWrap(true) end
+  hint:SetText(U.L("RAIDS_STUB"))
+  T.SetTextColor(hint, T.MUTED)
+end
+
 local function EnsureFrame()
   if frame then return frame end
 
@@ -2125,21 +2321,25 @@ local function EnsureFrame()
     tabBtns[id] = b
     return b
   end
-  TabBtn("general", "TAB_GENERAL", 12, 128)
-  TabBtn("prof", "TAB_PROF", 146, 128)
-  TabBtn("wanted", "TAB_WANTED", 280, 118)
-  TabBtn("opt", "TAB_OPT", 404, 138)
-  local adminBtn = TabBtn("admin", "TAB_ADMIN", 548, 74)
+  -- Overview · Guild Workshop · Wanted · Raids · Settings (~640 wide)
+  TabBtn("general", "TAB_GENERAL", 10, 88)
+  TabBtn("prof", "TAB_PROF", 102, 128)
+  TabBtn("wanted", "TAB_WANTED", 234, 78)
+  TabBtn("raids", "TAB_RAIDS", 316, 70)
+  TabBtn("opt", "TAB_OPT", 390, 110)
+  local adminBtn = TabBtn("admin", "TAB_ADMIN", 506, 70)
   adminBtn:Hide()
 
   generalPanel = MakeContentPanel(frame)
   profPanel = MakeContentPanel(frame)
   wantedPanel = MakeContentPanel(frame)
+  raidsPanel = MakeContentPanel(frame)
   optPanel = MakeContentPanel(frame)
   adminPanel = MakeContentPanel(frame)
 
   BuildGeneralPanel(generalPanel)
   BuildProfPanel(profPanel)
+  BuildRaidsPanel(raidsPanel)
   BuildAdminPanel(adminPanel)
   if UI.AttachRecipePanel then
     UI:AttachRecipePanel(profPanel)
@@ -2156,6 +2356,14 @@ local function EnsureFrame()
   end
 
   ApplyAdminTabButton()
+  if T and T.StyleButtonsUnder then
+    T.StyleButtonsUnder(frame)
+  end
+  frame:HookScript("OnShow", function(self)
+    if T and T.StyleButtonsUnder then
+      T.StyleButtonsUnder(self)
+    end
+  end)
   return frame
 end
 
@@ -2201,6 +2409,7 @@ function UI:SetProfBaseListsVisible(visible)
     self:RefreshProfSubTab()
   else
     HideProfFilterPopup()
+    if workshopChrome.boardHost then workshopChrome.boardHost:Hide() end
     if membersHost then membersHost:Hide() end
     if searchHost then searchHost:Hide() end
     if emptyText then emptyText:Hide() end
@@ -2293,11 +2502,12 @@ function UI:RestoreProfNav()
 end
 
 function UI:ShowProfSubTab(id)
-  if id ~= "search" then id = "members" end
+  if id ~= "search" and id ~= "board" then id = "members" end
   if self.IsRecipeCatalogOpen and self:IsRecipeCatalogOpen() then
     self:CloseRecipeCatalog(false)
   end
   profSubTab = id
+  PersistProfSubTab(id)
   HideProfFilterPopup()
   HideProfMenu()
   HideWhisperMenu()
@@ -2307,12 +2517,18 @@ end
 
 function UI:RefreshProfSubTab()
   MarkProfSubTabs()
-  if (profSubTab or "members") == "search" then
-    if membersHost then membersHost:Hide() end
+  local mode = profSubTab or "members"
+  if workshopChrome.boardHost then workshopChrome.boardHost:Hide() end
+  if membersHost then membersHost:Hide() end
+  if searchHost then searchHost:Hide() end
+  if mode == "search" then
     if searchHost then searchHost:Show() end
     self:RefreshSearchList()
+  elseif mode == "board" then
+    if workshopChrome.boardHost then workshopChrome.boardHost:Show() end
+    if UI.ShowWorkshopBoard then UI.ShowWorkshopBoard() end
+    if UI.RefreshWorkshopBoard then UI.RefreshWorkshopBoard() end
   else
-    if searchHost then searchHost:Hide() end
     if membersHost then membersHost:Show() end
     self:RefreshList()
   end
@@ -2654,7 +2870,8 @@ function UI:ShowTab(id)
   EnsureFrame()
   if id == "admin" and not CanShowAdminTab() then
     id = "general"
-  elseif id ~= "general" and id ~= "prof" and id ~= "wanted" and id ~= "opt" and id ~= "admin" then
+  elseif id ~= "general" and id ~= "prof" and id ~= "wanted" and id ~= "raids"
+      and id ~= "opt" and id ~= "admin" then
     id = "general"
   end
   if id ~= "prof" and self.IsRecipeCatalogOpen and self:IsRecipeCatalogOpen() then
@@ -2681,6 +2898,9 @@ function UI:ShowTab(id)
   end
   if wantedPanel then
     if id == "wanted" then wantedPanel:Show() else wantedPanel:Hide() end
+  end
+  if raidsPanel then
+    if id == "raids" then raidsPanel:Show() else raidsPanel:Hide() end
   end
   if optPanel then
     if id == "opt" then optPanel:Show() else optPanel:Hide() end
@@ -2709,6 +2929,8 @@ function UI:ShowTab(id)
       prof:Broadcast(false)
       prof:RequestAll()
     end
+    -- Restore last workshop subtab; default members for first visit.
+    profSubTab = SavedProfSubTab() or "members"
     if self.IsRecipeCatalogOpen and self:IsRecipeCatalogOpen() then
       self:RefreshRecipeCatalog()
     else
@@ -3108,6 +3330,7 @@ function UI:OnEnable()
   end)
   GR:BindMessage(self, "WANTED_CHANGED", RefreshGeneralIfShown)
   GR:BindMessage(self, "PRIVACY_CHANGED", RefreshGeneralIfShown)
+  GR:BindMessage(self, "WORKSHOP_CHANGED", RefreshGeneralIfShown)
 end
 
 function UI:OnDisable()

@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: AngryMurlocs
-## Notes: Angry Murlocs guild helper — map pins, professions, Wanted sightings
-## Notes-deDE: Angry Murlocs Gilden-Helfer — Pins, Berufe, Wanted-Sichtungen
+## Notes: Angry Murlocs guild helper — map pins, guild workshop, Wanted sightings
+## Notes-deDE: Angry Murlocs Gilden-Helfer — Pins, Gildenwerkstatt, Wanted-Sichtungen
 ## Version: 0.12.3
 ## SavedVariables: AngryMurlocsDB
 
@@ -23,6 +23,8 @@ Core\MetaReplyPolicy.lua
 Core\RecipeSyncLogic.lua
 Core\Comm.lua
 Core\WantedLogic.lua
+Core\WorkshopLogic.lua
+Core\WorkshopItemSearch.lua
 Core\LootLogic.lua
 Core\LootExport.lua
 Core\RecipeCategories.lua
@@ -39,7 +41,12 @@ Modules\WantedPanel.lua
 Modules\LevelUp.lua
 Modules\NerglishEvents.lua
 Modules\LootMaster.lua
+Modules\WorkshopSync.lua
+Modules\WorkshopMailTrack.lua
+Modules\WorkshopGuildBankTrack.lua
 Modules\UI.lua
+Modules\WorkshopDevUnlock.lua
+Modules\WorkshopPanel.lua
 Modules\ProfRecipePanel.lua
 Modules\MinimapButton.lua
 Modules\Options.lua
