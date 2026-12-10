@@ -16,3 +16,4 @@ ignore:
   - CHANGELOG.md
   - Tests
   - tools
+  - Modules/WorkshopDevUnlock.lua

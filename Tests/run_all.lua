@@ -2,6 +2,12 @@
 local exe = arg and arg[-1] or "luajit"
 local tests = {
   "Tests/WantedLogic_test.lua",
+  "Tests/WorkshopLogic_test.lua",
+  "Tests/WorkshopDelivery_test.lua",
+  "Tests/WorkshopChat_test.lua",
+  "Tests/WorkshopItemSearch_test.lua",
+  "Tests/WorkshopSync_sim_test.lua",
+  "Tests/WorkshopEasyUX_test.lua",
   "Tests/Protocol_test.lua",
   "Tests/Queue_test.lua",
   "Tests/Attribution_test.lua",

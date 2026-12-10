@@ -48,6 +48,7 @@ local V2_TAGS = { WK = true, SR = true, WSH = true, WS = true, WSE = true }
 local GATES = {
   pos = function(p) return p.sharePosition end,
   prof = function(p) return p.shareProfessions end,
+  workshop = function(p) return p.shareWorkshop end,
   death = function(p) return p.shareDeath end,
   sight = function(p) return p.shareSightings ~= false end,
   lvl = function(p) return p.shareLevelUp end,
@@ -633,6 +634,13 @@ local function DispatchParsed(tag, rest, sender, channel)
     DispatchV2(tag, rest, sender)
     return
   end
+  -- Guild Workshop wire (WPP/WPA/WPC/WPX/WPM/WPD/…): category gated in module.
+  if type(tag) == "string" and #tag >= 3 and tag:sub(1, 2) == "WP" then
+    if not Comm:Allowed("workshop") then return end
+    Count("recv_" .. tag)
+    GR:SendMessage("WORKSHOP_WIRE", tag, sender, rest or "")
+    return
+  end
   if tag == "POS" then
     local parts = U.Split(rest, "|")
     local mapId = tonumber(parts[1])
@@ -975,3 +983,4 @@ end
 GR:RegisterMessage("PRIVACY_CHANGED", OnPrivacyChanged)
 GR:RegisterMessage("SHARE_POS_CHANGED", OnPrivacyChanged)
 GR:RegisterMessage("SHARE_PROF_CHANGED", OnPrivacyChanged)
+GR:RegisterMessage("SHARE_WORKSHOP_CHANGED", OnPrivacyChanged)

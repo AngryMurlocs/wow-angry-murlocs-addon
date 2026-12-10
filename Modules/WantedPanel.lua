@@ -409,6 +409,9 @@ function Wanted:AttachPanel(parent)
     Wanted:Refresh()
   end)
 
+  if T and T.StyleButtonsUnder then
+    T.StyleButtonsUnder(frame)
+  end
   return frame
 end
 

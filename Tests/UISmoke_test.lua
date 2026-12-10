@@ -17,7 +17,8 @@ local sim = Sim.New(1)
 local files = {
   "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/WantedPanel.lua",
   "Modules/Professions.lua", "Modules/ProfRecipes.lua", "Modules/Options.lua",
-  "Modules/UI.lua", "Modules/ProfRecipePanel.lua",
+  "Modules/WorkshopSync.lua", "Modules/UI.lua", "Modules/WorkshopPanel.lua",
+  "Modules/ProfRecipePanel.lua",
 }
 -- Frame stubs must honor Show/Hide/IsShown so IsTabShown + scheduled refreshes work.
 local function NewFrame()
@@ -66,9 +67,18 @@ alice.Wanted:RecordOwnDeath("Enemy-Realm", "Z")
 sim:Run(3)
 
 local ui = bob.GR:GetModule("UI")
-for _, tab in ipairs({ "general", "wanted", "prof", "opt", "general" }) do
+for _, tab in ipairs({ "general", "wanted", "prof", "raids", "opt", "general" }) do
   local ok, err = pcall(ui.ShowTab, ui, tab)
   check("tab " .. tab, ok, err)
+end
+do
+  bob.GR.db.privacy.shareWorkshop = true
+  local okBoard, errBoard = pcall(ui.ShowProfSubTab, ui, "board")
+  check("prof subtab board", okBoard, errBoard)
+  local okMem, errMem = pcall(ui.ShowProfSubTab, ui, "members")
+  check("prof subtab members", okMem, errMem)
+  local okSearch, errSearch = pcall(ui.ShowProfSubTab, ui, "search")
+  check("prof subtab search", okSearch, errSearch)
 end
 ok, err = pcall(ui.ShowTab, ui, "admin")
 check("tab admin without officer rights", ok, err)

@@ -14,8 +14,10 @@ T.BG_HOVER = { 0.16, 0.22, 0.18, 0.75 }
 T.BG_SELECT = { 0.12, 0.28, 0.16, 0.85 }
 T.BORDER = { 0.28, 0.32, 0.28, 0.9 }
 T.ACCENT = { 0.25, 0.78, 0.35, 1 }
-T.TEXT = { 0.92, 0.92, 0.90 }
-T.MUTED = { 0.62, 0.64, 0.60 }
+T.GOLD = { 1.0, 0.82, 0.0 }
+T.TEXT = { 1.0, 1.0, 1.0 }
+T.TEXT_BODY = { 1.0, 1.0, 1.0 }
+T.MUTED = { 0.72, 0.72, 0.68 }
 T.ON = { 0.35, 0.85, 0.45 }
 T.OFF = { 0.75, 0.45, 0.40 }
 T.WARN = { 1.0, 0.55, 0.25 }
@@ -23,6 +25,8 @@ T.DANGER = { 1.0, 0.30, 0.22 }
 T.FRESH = { 0.45, 0.95, 0.55 }
 T.WARM = { 0.95, 0.85, 0.40 }
 T.STALE = { 0.70, 0.65, 0.55 }
+T.SELECT_BORDER = { 0.25, 0.78, 0.35, 1 }
+T.BTN_TEXT = T.GOLD
 
 local function Solid(tex, c)
   if not tex or not c then return end
@@ -69,30 +73,86 @@ function T.ApplyPanelBackdrop(frame, bg)
   end
 end
 
+local function HideLegacyBtnChrome(btn)
+  if not btn then return end
+  if btn._amBtnFill and btn._amBtnFill.Hide then btn._amBtnFill:Hide() end
+  if btn._amBtnFillMid and btn._amBtnFillMid.Hide then btn._amBtnFillMid:Hide() end
+  if btn._amBtnOuter then
+    for i = 1, #btn._amBtnOuter do
+      local t = btn._amBtnOuter[i]
+      if t and t.Hide then t:Hide() end
+    end
+  end
+  if btn._amBtnBevel then
+    for i = 1, #btn._amBtnBevel do
+      local t = btn._amBtnBevel[i]
+      if t and t.Hide then t:Hide() end
+    end
+  end
+end
+
+local function StyleBtnLabel(btn)
+  local fs = btn.GetFontString and btn:GetFontString()
+  if not fs then return end
+  T.SetTextColor(fs, T.BTN_TEXT or T.GOLD)
+  if fs.SetShadowColor then fs:SetShadowColor(0, 0, 0, 1) end
+  if fs.SetShadowOffset then fs:SetShadowOffset(1, -1) end
+end
+
+--- Keep UIPanelButtonTemplate stone/metal art; only tint the label gold.
+function T.StyleButton(btn, opts)
+  if not btn or btn._amSkipButtonStyle then return end
+  opts = opts or {}
+  HideLegacyBtnChrome(btn)
+  if opts.active ~= nil then
+    btn._amBtnActive = opts.active and true or false
+  end
+  StyleBtnLabel(btn)
+  btn:Enable()
+end
+
 function T.StyleTabButton(btn, active)
   if not btn then return end
+  T.StyleButton(btn, { active = active and true or false })
   if not btn._amUnderline then
     local u = btn:CreateTexture(nil, "OVERLAY")
     u:SetHeight(2)
     u:SetPoint("BOTTOMLEFT", 4, 1)
     u:SetPoint("BOTTOMRIGHT", -4, 1)
-    Solid(u, T.ACCENT)
+    Solid(u, T.GOLD)
     btn._amUnderline = u
   end
-  if not btn._amActiveBg then
-    local bg = btn:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    Solid(bg, T.BG_SELECT)
-    btn._amActiveBg = bg
-  end
-  btn:Enable()
   if active then
     btn._amUnderline:Show()
-    btn._amActiveBg:Show()
   else
     btn._amUnderline:Hide()
-    btn._amActiveBg:Hide()
   end
+end
+
+--- Recursively gold-label UIPanel-like buttons (does not replace Blizzard art).
+function T.StyleButtonsUnder(root)
+  if not root or not root.GetChildren then return end
+  local function walk(frame)
+    if not frame or not frame.GetChildren then return end
+    local kids = { frame:GetChildren() }
+    for i = 1, #kids do
+      local c = kids[i]
+      if c then
+        local ot = c.GetObjectType and c:GetObjectType()
+        if ot == "Button" and not c._amSkipButtonStyle then
+          local fs = c.GetFontString and c:GetFontString()
+          local text = fs and fs.GetText and fs:GetText()
+          local hasLabel = type(text) == "string" and text ~= ""
+          local looksPanel = c.Left or c.Middle or c._amBtnFill
+          if hasLabel or looksPanel then
+            T.StyleButton(c)
+          end
+        end
+        walk(c)
+      end
+    end
+  end
+  walk(root)
 end
 
 -- Flat options sidebar row (no UIPanel chrome). Active = green fill + left accent bar.
@@ -178,17 +238,16 @@ function T.ApplyRowChrome(row, index, selected)
     row._amRowDivider = div
   end
   Solid(row._amRowDivider, { T.BORDER[1], T.BORDER[2], T.BORDER[3], 0.45 })
+  -- Green selection border (mockup).
+  local edges = EnsureBorder(row)
+  local bc = selected and T.SELECT_BORDER or { 0, 0, 0, 0 }
+  for i = 1, 4 do
+    Solid(edges[i], bc)
+  end
 end
 
 function T.StylePrimaryButton(btn)
-  if not btn then return end
-  if not btn._amPrimaryBg then
-    local bg = btn:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    Solid(bg, T.BG_SELECT)
-    btn._amPrimaryBg = bg
-  end
-  btn._amPrimaryBg:Show()
+  T.StyleButton(btn)
 end
 
 function T.RowHoverEnter(row)

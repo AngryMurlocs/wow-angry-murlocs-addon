@@ -122,13 +122,22 @@ Nur im Spiel prüfbar. Build, Instanz und Ergebnis notieren.
 
 ### Übersicht (General)
 
-- [ ] Aktiver Tab: dunkler Hintergrund + grüne Unterstreichung, **nicht** ausgegraut wie deaktiviert.
+- [ ] Hauptreiter: Übersicht · Gildenwerkstatt · Wanted · Raids · Einstellungen; aktiv dunkelgrün+Gold, inaktiv dunkelrot+Gold.
 - [ ] Kopf: Gildenname links, Version rechts; darunter kurzer Wanted-Abgleich-Status.
-- [ ] Drei Statuskarten (Addon aktiv / Kartenpins / Wanted) mit Tooltips; Aktiv ≠ Gilden-Online.
-- [ ] Schnellaktionen Position/Pins An/Aus farbig; Sync zeigt während Lauf „Abgleich läuft …“ und ist gesperrt.
-- [ ] Aktivitätsliste scrollt bis 20 Ereignisse; Leerzustand verständlich; Format „Typ · Spieler · relative Zeit“.
-- [ ] Aufklappbares „Details“: Freigaben, Hilfe, ohne Überlappung mit der Feed-Liste.
+- [ ] **Für dich:** nur eigene offene Werkstatt-Zusagen; zwei Zusagen → beide „Zum Auftrag“ öffnen jeweils den richtigen Eintrag; geänderte Zusage nach Rückkehr sofort sichtbar.
+- [ ] **Neues aus der Gilde:** bestehender Sitzungs-Feed (Level-Up / Sichtung / …); Leerzustand verständlich; keine Raid-Entwürfe.
+- [ ] Details/Hilfe erreichbar ohne Für-dich/Feed zu verdecken; Statuskarten + Position/Pins/Sync liegen unter Details.
+- [ ] Fensterbreite ~640; lange DE-Titel: Status und Aktionsbutton lesbar.
+- [ ] Raids-Reiter: Stub/Hinweis (kein Kalender bis Teil 2).
 - [ ] DE- und EN-Texte: nichts abgeschnitten/überlappend.
+
+### Gildenwerkstatt — UI-Vorlagen (Teil 1)
+
+- [ ] Brett: Filter Offen/Meine/Erledigt + „+ Neuer Auftrag“; Zeile Icon/goldener Titel/Kontext/Status; Klick → Detail.
+- [ ] Detail: Zurück = **Zum Brett** (Filter+Scroll) bzw. **Zur Übersicht** bei Einstieg über Für dich.
+- [ ] Mengenwahl **inline** im Detail (−/Zahl/+ / „N Stück zusagen“ / Abbrechen); kein zweites Overlay-Konzept.
+- [ ] Teilbelieferung 20 Bedarf / 8 zugesagt / 5 geliefert → 3 ausständig, 5 geliefert, 12 frei; Doppelklick/Sync ändert nichts.
+- [ ] Bildvergleich Übersicht / Brett / Detail bei gleicher UI-Skalierung vs. Vorlagen (Deploy allein zählt nicht).
 
 ### Berufe (Unterreiter)
 
@@ -276,6 +285,79 @@ Lua: `luajit Tests/MetaSync_sim_test.lua` (A/B Policy an/aus). Stand Messung: S1
 - [ ] Gildenwechsel während Sync: keine alten PROFRM/PROFRC in die neue Gilde.
 - [ ] 10 Minuten Ruhe: keine neuen Meta/Kategorie-Antwortpakete ohne Anlass; grob Frames/Bytes, Latenzgefühl, Speicher/CPU vs. vorher notieren.
 - [ ] Ergebnis an Entwicklung: ob spürbar weniger doppelte Rezeptdaten als ohne Policy (0.11.8-Verhalten).
+
+## Gildenwerkstatt — Einfach bedienen (640 px)
+
+Client-Build: `/dump GetBuildInfo()` → ________ · Locale: deDE
+
+- [ ] Brett nur Auswahl; Detail: Bedarf, freie Menge, Lieferziel; Header **Auftrag verwalten** (kein unterer Manage-Button); Zeilen-Aktionen für Helfen/Liefern.
+- [ ] 20 Bedarf, 12 frei → Ich helfe → 5 zusagen → 7 frei, „Du bringst 5“, Lieferung vorbereiten.
+- [ ] Menge ändern 5→3 mit veraltetem Stand abgelehnt → beide Clients wieder 5; Overlay floor = MinPledge.
+- [ ] Post: Vorbereiten zeigt Code; fremde Mail bucht nicht; eigene passende Sendung → Verschickt; Abbruch behält Zusage; zweites Vorbereiten blockiert.
+- [ ] Bank: A und B zugesagt, B zahlt ein, A beobachtet → nur B gutgeschrieben (oder manuelle Bestätigung).
+- [ ] Persönlich: Helfer meldet Übergabe → Ersteller bestätigt Menge → Abgegeben.
+- [ ] Termin: Datum eingeben → Publish → Peer gleiche Zeit → Ich bin dabei / Abmelden.
+- [ ] Angebot mit Menge: Ich hole ab; Post Creator→Anforderer.
+- [ ] Filter/Scroll nach Zurück erhalten; langer DE-Titel lesbar.
+
+## Gildenwerkstatt — Demo-Auftrag (Test)
+
+- [ ] `/am ws demo` → Brett + Detail eines **fremden** Raid-Auftrags; Banner/Chat: „Demo — kein echter Auftrag“; kein Löschen; Primary wie Helfer („Ich helfe“).
+- [ ] `/am ws demo` Detail: **3 Icon-Zeilen** je mit **„Ich helfe“**; Klick → −/Zahl/+/Zusagen/Abbrechen **in derselben Zeile**; „Lieferung vorbereiten“-Label vollständig lesbar; Post-Icon + Liefertext.
+- [ ] Zwei Helfer: unterschiedliche Items desselben Auftrags → freie Mengen pro Zeile korrekt.
+- [ ] Gildenbank-/Übergabe-Auftrag: Coin- bzw. Taschen-Icon + passender Liefertext.
+- [ ] `/am ws demo item` → eine Icon-Zeile; Standing/Termin ohne Items → keine leeren Icon-Zeilen.
+- [ ] Nach Reload: Demo nicht im Brett gespeichert / nicht an Gilde synchronisiert.
+
+## Gildenwerkstatt — Brett / Detail (640 px)
+
+Client-Build: `/dump GetBuildInfo()` → ________ · Locale: deDE
+
+- [ ] Brett-Zweizeiler: Icon links, Titel+Kontext, rechts ein Status; Hover/Hintergrund dezent; Sektionszeile (Raid/Anfragen) nicht klickbar.
+- [ ] Status stimmt: frei / voll zugesagt / vollständig geliefert / erledigt / abgesagt.
+- [ ] Kontext: Mengen = Item · Lieferziel; Termin = Due; Daueraufgabe = Zuständige (oder unbesetzt).
+- [ ] Langer DE-Titel im Brett und Detail mit **Liefern** + **Zusage ändern**: Titel und Status/Buttons überdecken sich nicht.
+- [ ] Detail: nur ein **Zurück**; bei erledigt/abgesagt Aktionsbuttons weg, Status rechts.
+- [ ] Offen → erledigt/abgesagt wechseln: keine übrig gebliebenen Buttons (Löschen/Liefern/Raid/…).
+- [ ] Volle Liste mit Raid-Sektion: letzten Eintrag öffnen → Zurück → Scrollposition wie zuvor.
+
+## Gildenwerkstatt — Neuer Eintrag / Item-Suche (640 px)
+
+Client-Build: `/dump GetBuildInfo()` → ________ · Locale: deDE
+
+- [ ] Brett leer: sichtbarer Leerzustand-Text. Mengenauftrag-Zeile zeigt Status/Kontext (frei / Item · Lieferweg).
+- [ ] **Vorlagen beim Erstellen:** Gegenstand + Verzauberung (alle); Raid + Dauerhaft nur Officer/Raid-Lead (Test-Flag kann freischalten). Gegenstand: kein Titel, Anzeige aus Items; **Raid:** Titel Pflicht, keine Art; Verzauberung: Dropdown Client-Sprache; **Dauerhaft:** Titel, keine Art, Beruf-Symbol (Erze/Kräuter/…) für Brett-Icon.
+- [ ] **Beruf-Filter:** Tab **Offen** zeigt fremde Mengen-/Enchant-Jobs nur bei passendem Beruf; eigene + Zusagen immer; Tab **Alle** zeigt alle offenen; Termine/Dauerhaft ohne Item für alle; **Raid** immer sichtbar und oben angepinnt. Item-/Enchant-Picker nur gildenherstellbare Outputs. Brett-Zeilen mit Badge [Raid]/[Gegenstand]/[Verzauberung]/[Dauerhaft].
+- [ ] Raid/Gegenstand mit **≥2 Items**: Brett zeigt Item-Icons nebeneinander; bei ≥2 Berufen ohne Multi-Item weiter Berufssymbole; ab 4 Icons kleiner.
+- [ ] Raid-Vorlage pinnt den Auftrag; Mitglied ohne Recht sieht nur Gegenstand.
+- [ ] Spaltenköpfe **Gegenstand** und **Menge** über den Item-Zeilen erkennbar und bündig.
+- [ ] Officer: Checkbox **Raid-Eintrag** beim Veröffentlichen; Brett-Abschnitt **Raid** oben, darunter **Anfragen**.
+- [ ] Officer oder Raid-Lead: Detail-Button **Raid** / **Raid lösen** auch bei fremden Einträgen.
+- [ ] **Ersteller:** Detail **Löschen** entfernt den offenen Eintrag (nicht nur Schließen); Peer sieht ihn weg.
+- [ ] **Mitwirkende:** Detail **Zusage zurücknehmen** ohne Lieferung → Zusage weg; nach Teillieferung → Hinweis, Zusage bleibt mindestens Reserved.
+- [ ] **Gegenstand hinzufügen:** zweite Zeile; Publish speichert beide; Detail listet beide.
+- [ ] **Heiltrank per Name:** Treffer mit Icon; Enter/Klick setzt Item; Publish ok. Enter veröffentlicht **nicht**.
+- [ ] **Kraut als Material:** Reagenz aus lokalem Rezept-Cache in der Vorschlagsliste.
+- [ ] **Unbekanntes Item per Link:** Paste setzt interne itemId auch ohne Catalog-Name.
+- [ ] **Suchtext nach Auswahl geändert:** interne itemId weg; Publish als Termin wenn keine gültige Zeile.
+- [ ] **A laden → B wählen → verspätete A-Antwort:** Anzeige bleibt bei B.
+- [ ] Ohne Item-Zeilen → als Termin publish: kein Item/Menge/Lieferweg am Eintrag.
+- [ ] Verzauberungs-Prefill ohne Output-Item: leere Item-Zeile, kein Lieferweg.
+- [ ] Gildenbank + Bankfach publish → Detail erneut öffnen: Fachname/Fachindex korrekt.
+- [ ] Gildenbank → Post → alle Items leeren: keine hängenden Lieferdaten am neuen Eintrag.
+- [ ] Bei 640 px: offene Trefferliste vollständig sichtbar, Maus und ↑↓/Enter/Esc erreichbar.
+
+## Gildenwerkstatt — Post / Gildenbank (Stage 3)
+
+Client-Build: `/dump GetBuildInfo()` → ________
+
+Voraussetzung: `shareWorkshop` an, Mengenauftrag mit Item-ID und Lieferweg.
+
+- [ ] **Post:** Teillieferung mit Auftragscode (`AMW:…`) an Ersteller; nach `MAIL_SEND_SUCCESS` Status „Verschickt“. COD / Fehlschlag / Rückläufer → keine Gutschrift.
+- [ ] Ersteller-Posteingang: Absender + Empfänger + Item + Menge + Code → automatische Gutschrift; Postfach erneut öffnen → keine zweite Gutschrift.
+- [ ] **Gildenbank:** Zwei echte gleich große Einzahlungen (gleicher Spieler/Item/Menge/Fach) — sind Log-Einträge unterscheidbar (`GetGuildBankTransaction` Index + Zeitfelder)? Welche Tab-Rechte braucht der Ersteller?
+- [ ] Nur `deposit` ins vorgesehene Fach zählt; Umlagerung/Entnahme nicht. Zwei passende offene Aufträge → Auswahl nötig, kein stilles Raten.
+- [ ] Bei unzureichendem Nachweis bleibt manuelle Bestätigung möglich; Auto-Pfad dokumentiert abschalten.
 
 ### Regression: Todesursachen im aktuellen Arbeitsstand
 

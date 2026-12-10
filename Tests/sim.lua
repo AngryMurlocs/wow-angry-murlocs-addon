@@ -26,6 +26,8 @@ local FILES = {
   "Core/RecipeSyncLogic.lua",
   "Core/Comm.lua",
   "Core/WantedLogic.lua",
+  "Core/WorkshopLogic.lua",
+  "Core/WorkshopItemSearch.lua",
   "Core/LootLogic.lua",
   "Core/LootExport.lua",
   "Core/RecipeCategories.lua",
@@ -183,8 +185,8 @@ end
 local function DefaultDB()
   return {
     privacy = {
-      sharePosition = true, shareProfessions = true, shareDeath = true,
-      shareLevelUp = true, shareSightings = true,
+      sharePosition = true, shareProfessions = true, shareWorkshop = false,
+      shareDeath = true, shareLevelUp = true, shareSightings = true,
     },
     scopes = {},
     diag = { enabled = false },

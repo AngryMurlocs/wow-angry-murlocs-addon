@@ -1,5 +1,35 @@
 # AngryMurlocs Changelog
 
+## 0.13.0
+
+- Workshop job detail uses Manage request in the header instead of a second button at the bottom; prepare-delivery fits its label in the row
+- Workshop amount picker sits in the item row next to I’ll help, instead of covering the list
+- You can pledge per item on a workshop job; each needed item has its own I’ll help / prepare button
+- Workshop job detail shows delivery as a clear row with a mail, guild-bank, or hand-over icon, and uses slightly larger text
+- Workshop job detail lists each needed item with its icon instead of a plain text bullet list
+- Item and raid workshop jobs skip the title field and show the item list instead; enchant jobs use a categorized enchant picker with spell tooltips from known recipes
+- Enchant picker names and categories follow your client language, and include known guild Enchanting recipes
+- Workshop Open shows jobs for your professions; All shows every open job; item and enchant pickers only list what guild crafters know
+- Raid workshop jobs ask for a title and skip the help/offer choice
+- Standing tasks skip help/offer and let you pick a profession symbol for the board list
+- Workshop board labels each job as Raid, Item, Enchant or Standing; raid jobs stay pinned on top and stay visible to everyone
+- Board rows with several items show those item icons side by side; several professions still show profession icons (smaller from four up)
+- Overview shows your open workshop pledges under For you, with Guild news from the same live guild feed
+- Main tabs are Overview, Guild Workshop, Wanted, Raids (placeholder), and Settings, with gold titles and green active tabs
+- Panel buttons keep the classic stone look, with gold labels
+- New workshop requests start from a template: item or enchant for everyone, raid job or standing task for officers
+- Workshop board and job detail match the denser guild layout; amount picker sits in the job detail, and Back returns to the board or Overview depending on how you opened the job
+- Professions tab is now the Guild Workshop, with a board for shared crafting jobs plus the familiar crafter list and recipe search
+- You can join or leave the workshop under Sharing; profession sharing stays a separate setting
+- Quantity jobs track shipments and confirmed deliveries so reserved amounts stay correct when pledges change
+- Each workshop entry has its own short chat; recipe search can open a prefilled workshop request (publish only when you confirm)
+- Workshop quantity jobs let you search items by name (with icons), pick a labeled delivery path and guild-bank tab, and show how many are still free
+- A workshop entry can list several items with amounts; delivery matches any listed item, and you add more from the new-entry form
+- Guild officers can post raid workshop jobs; officers and the raid lead can pin jobs so the board shows Raid above normal requests
+- Workshop creators can delete their own open entry; helpers can withdraw a pledge (kept at least at already shipped amounts)
+- Workshop board rows show icon, context, and a clear status (free / pledged / delivered / done / cancelled); detail no longer doubles Back
+- Workshop detail shows one clear next step (help, prepare delivery, join appointment) with an amount picker; mail prep no longer books a shipment until send succeeds
+
 ## 0.12.3
 
 - Loot list no longer adds the same item again for every roll and pick in group loot
