@@ -106,6 +106,85 @@ function LL.IsSelfLoot(msg, formats)
   return false
 end
 
+-- Group loot winners from chat. formats: { { fmt = LOOT_ROLL_WON, ... },
+-- { fmt = LOOT_ROLL_YOU_WON, self = true }, ... }, also the forms with the roll
+-- ("%1$s won: %3$s |cff818181(Need - %2$d)|r"). Returns winner, link, roll|nil.
+local function BuildWonPattern(fmt)
+  local parts = { "^" }
+  local caps = {}
+  local nextArg = 0
+  local pos = 1
+  while pos <= #fmt do
+    local s, e, argNo, kind = fmt:find("%%(%d*)%$?([sd])", pos)
+    if not s then
+      parts[#parts + 1] = (fmt:sub(pos):gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"))
+      break
+    end
+    parts[#parts + 1] = (fmt:sub(pos, s - 1):gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0"))
+    caps[#caps + 1] = kind
+    parts[#parts + 1] = kind == "s" and "(.+)" or "(%d+)"
+    pos = e + 1
+  end
+  parts[#parts + 1] = "$"
+  return table.concat(parts), caps
+end
+
+function LL.ParseRollWon(msg, formats, selfName)
+  if type(msg) ~= "string" or not msg:find("|Hitem:", 1, true) then return nil end
+  -- Most specific first, by fixed text length: "You won: %s" before "%s won: %s",
+  -- the forms with "(Need - %d)" before the plain ones. Otherwise "You" or
+  -- "Mira won: [item] (Need - 87)" would match the plain form.
+  local list = {}
+  for _, f in ipairs(formats or {}) do
+    if type(f.fmt) == "string" and f.fmt ~= "" then
+      local pattern, caps = BuildWonPattern(f.fmt)
+      local fixed = #(f.fmt:gsub("%%%d*%$?[sd]", ""))
+      list[#list + 1] = { pattern = pattern, caps = caps, self = f.self, fixed = fixed, n = #list }
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.fixed ~= b.fixed then return a.fixed > b.fixed end
+    return a.n < b.n
+  end)
+  for _, f in ipairs(list) do
+    local got = { msg:match(f.pattern) }
+    if #got > 0 and #got == #f.caps then
+      local winner, link, roll = f.self and selfName or nil, nil, nil
+      for i, v in ipairs(got) do
+        if f.caps[i] == "d" then
+          roll = tonumber(v)
+        elseif v:find("|Hitem:", 1, true) then
+          link = v
+        elseif not f.self then
+          winner = v
+        end
+      end
+      if winner and winner ~= "" and link then return winner, link, roll end
+    end
+  end
+  return nil
+end
+
+-- A group loot win: the open entry of that item from the loot window (at most
+-- 10 minutes old, no award yet) gets the winner, otherwise the item is added.
+-- The game already gave it to the winner, so the entry ends delivered.
+-- Returns entry, created.
+LL.GROUP_WIN_MATCH = 600
+function LL.RecordGroupWin(ev, item, winner, roll, t)
+  local e
+  for _, x in ipairs(ev.entries) do
+    if x.itemId == tonumber(item.itemId) and x.state == "open" and #x.awards == 0
+      and t - (x.droppedAt or 0) <= LL.GROUP_WIN_MATCH then
+      e = x
+      break
+    end
+  end
+  local created = e == nil
+  if created then e = LL.AddItem(ev, item, t) end
+  LL.Award(e, winner, "roll", t, { roll = roll, keep = true })
+  return e, created
+end
+
 -- Returns name, roll, lo, hi (numbers) or nil.
 function LL.ParseRoll(msg, rp)
   if type(msg) ~= "string" or not rp then return nil end
