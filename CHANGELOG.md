@@ -1,5 +1,9 @@
 # AngryMurlocs Changelog
 
+## Unreleased
+
+- Loot list no longer adds the same item again for every roll and pick in group loot
+
 ## 0.12.2
 
 - Profession recipes show the crafted item tooltip on hover, and material needs use your bag counts with alternatives and combined totals
