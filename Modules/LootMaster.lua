@@ -337,12 +337,63 @@ local function OnLootOpened()
 end
 
 -- Own loot: "You receive loot: [item]." Items already taken from the loot
--- window are skipped once.
-local function OnChatLoot(msg, looter)
+-- window are skipped once. Only the client's own-loot lines count: group loot
+-- rolls write many lines with the item link and an empty looter name.
+local function SelfLootFormats()
+  return {
+    LOOT_ITEM_SELF or "You receive loot: %s.",
+    LOOT_ITEM_SELF_MULTIPLE or "You receive loot: %sx%d.",
+  }
+end
+
+local function RollWonFormats()
+  local list = {}
+  local function add(fmt, self)
+    if type(fmt) == "string" and fmt ~= "" then list[#list + 1] = { fmt = fmt, self = self } end
+  end
+  add(LOOT_ROLL_WON or "%s won: %s")
+  add(LOOT_ROLL_YOU_WON or "You won: %s", true)
+  for _, k in ipairs({ "NEED", "GREED", "DE", "TRANSMOG" }) do
+    add(_G["LOOT_ROLL_WON_NO_SPAM_" .. k])
+    add(_G["LOOT_ROLL_YOU_WON_NO_SPAM_" .. k], true)
+  end
+  return list
+end
+
+-- Group loot: "X won: [item]" adds the item once with its winner, or gives the
+-- winner to the entry the loot window added.
+local function OnRollWon(msg)
+  local winner, link, roll = LL.ParseRollWon(msg, RollWonFormats(), MyName())
+  if not winner then return false end
+  local itemId = ItemIdFromLink(link)
+  local ev = itemId and EnsureEvening()
+  if not ev then return true end
+  local name = U.DisplayCharName(winner)
+  local e, created = LL.RecordGroupWin(ev, {
+    itemId = itemId,
+    name = NameFromLink(link) or ItemNameFor(itemId) or "",
+    link = link,
+    quality = QualityOf(link) or 0,
+    encounterId = LL.RecentEncounter(ev, Now()),
+  }, name, roll, Now())
+  local mine = Same(name, MyName())
+  if created and mine then
+    -- "You receive loot" follows for this item: do not add it again.
+    windowLoot[itemId] = (windowLoot[itemId] or 0) + 1
+  elseif not created and not mine and e.lootSlot and (windowLoot[itemId] or 0) > 0 then
+    -- Someone else got the window item: no own-loot line will come for it.
+    windowLoot[itemId] = windowLoot[itemId] - 1
+  end
+  if not selectedId then selectedId = e.id end
+  RequestRefresh()
+  return true
+end
+
+local function OnChatLoot(msg)
   if not LM:IsMaster() then return end
-  msg, looter = U.Plain(msg), U.Plain(looter)
-  if not msg then return end
-  if looter and looter ~= "" and not U.IsSelfName(U.NormalizeName(looter)) then return end
+  msg = U.Plain(msg)
+  if OnRollWon(msg) then return end
+  if not LL.IsSelfLoot(msg, SelfLootFormats()) then return end
   local link = msg:match("(|c%x+|Hitem:.-|h.-|h|r)") or msg:match("(|Hitem:.-|h.-|h)")
   local itemId = ItemIdFromLink(link)
   if not itemId then return end

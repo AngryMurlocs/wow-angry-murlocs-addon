@@ -292,6 +292,74 @@ do
   check("roll end from the loot master", LL.CheckAuthorityMessage("LME", { from = "Mira", seq = 1 }, ctx))
 end
 
+-- Own loot from chat: only the client's own-loot lines count. Group loot rolls
+-- ("X has selected Greed", "Need Roll - 87 for ...", "X won: ...") must not.
+do
+  local LINK = "|cffa335ee|Hitem:16672::::::::60:::::|h[Stulpen der Elemente]|h|r"
+  local EN = { "You receive loot: %s.", "You receive loot: %sx%d." }
+  local DE = { "Ihr erhaltet Beute: %s.", "Ihr erhaltet Beute: %sx%d." }
+  check("own loot en", LL.IsSelfLoot("You receive loot: " .. LINK .. ".", EN))
+  check("own loot en multiple", LL.IsSelfLoot("You receive loot: " .. LINK .. "x2.", EN))
+  check("own loot de", LL.IsSelfLoot("Ihr erhaltet Beute: " .. LINK .. ".", DE))
+  local others = {
+    "Mira receives loot: " .. LINK .. ".",
+    "Mira won: " .. LINK,
+    "You won: " .. LINK,
+    "Mira has selected Greed for: " .. LINK,
+    "You have selected Need for: " .. LINK,
+    "Greed Roll - 87 for " .. LINK .. " by Mira",
+    "Bananamixa erhält Beute: " .. LINK .. ".",
+    "Bedarfswurf - 87 für " .. LINK .. " von Mira",
+  }
+  local leaked = 0
+  for _, m in ipairs(others) do
+    if LL.IsSelfLoot(m, EN) or LL.IsSelfLoot(m, DE) then leaked = leaked + 1 end
+  end
+  check("roll and other players' loot lines rejected", leaked == 0)
+  check("no formats or no message", not LL.IsSelfLoot("You receive loot: " .. LINK .. ".", {}) and not LL.IsSelfLoot(nil, EN))
+  check("format without a link rejected", not LL.IsSelfLoot("You receive loot: nothing.", EN))
+end
+
+-- Group loot winners from chat: classic ("%s won: %s") and the newer lines
+-- with the roll ("%1$s won: %3$s |cff818181(Need - %2$d)|r").
+do
+  local LINK = "|cffa335ee|Hitem:16672::::::::60:::::|h[Stulpen der Elemente]|h|r"
+  local F = {
+    { fmt = "%s won: %s" },
+    { fmt = "You won: %s", self = true },
+    { fmt = "%1$s won: %3$s |cff818181(Need - %2$d)|r" },
+    { fmt = "You won: %2$s |cff818181(Greed - %1$d)|r", self = true },
+    { fmt = "%1$s gewinnt: %3$s |cff818181(Bedarf - %2$d)|r" },
+  }
+  local w, link, roll = LL.ParseRollWon("Mira won: " .. LINK, F, "Grubb")
+  check("won classic", w == "Mira" and link == LINK and roll == nil)
+  w, link = LL.ParseRollWon("You won: " .. LINK, F, "Grubb")
+  check("you won classic", w == "Grubb" and link == LINK)
+  w, link, roll = LL.ParseRollWon("Mira won: " .. LINK .. " |cff818181(Need - 87)|r", F, "Grubb")
+  check("won with need roll", w == "Mira" and link == LINK and roll == 87)
+  w, link, roll = LL.ParseRollWon("You won: " .. LINK .. " |cff818181(Greed - 12)|r", F, "Grubb")
+  check("you won with greed roll", w == "Grubb" and link == LINK and roll == 12)
+  w, link, roll = LL.ParseRollWon("Jörn Äxtebrecher gewinnt: " .. LINK .. " |cff818181(Bedarf - 5)|r", F, "Grubb")
+  check("won de with space in the name", w == "Jörn Äxtebrecher" and link == LINK and roll == 5)
+  check("won line without a link rejected", LL.ParseRollWon("Mira won: nothing", F, "Grubb") == nil)
+  check("other loot lines are no win", LL.ParseRollWon("Mira has selected Greed for: " .. LINK, F, "Grubb") == nil)
+  check("no message", LL.ParseRollWon(nil, F, "Grubb") == nil)
+
+  -- Recording: an open entry from the loot window gets the winner, otherwise
+  -- the item is added once. The winner already holds it (delivered).
+  local ev = LL.NewEvening("Grubb", 1000, "UBRS")
+  local fromWindow = LL.AddItem(ev, { itemId = 16672, name = "Stulpen" }, 1000)
+  local e, created = LL.RecordGroupWin(ev, { itemId = 16672, name = "Stulpen" }, "Mira", 87, 1030)
+  check("win fills the open window entry", e == fromWindow and not created and #ev.entries == 1)
+  check("win is a delivered roll award", e.state == "delivered" and LL.LastAward(e).winner == "Mira"
+    and LL.LastAward(e).kind == "roll" and LL.LastAward(e).roll == 87)
+  e, created = LL.RecordGroupWin(ev, { itemId = 16672, name = "Stulpen" }, "Tok", nil, 1040)
+  check("second drop of the same item is a new entry", created and #ev.entries == 2 and e.droppedAt == 1040)
+  local old = LL.AddItem(ev, { itemId = 18047, name = "Flammen" }, 1000)
+  e, created = LL.RecordGroupWin(ev, { itemId = 18047, name = "Flammen" }, "Tok", 50, 1000 + 601)
+  check("open entry older than 10 minutes is not reused", created and old.state == "open")
+end
+
 print(string.format("\n%d failures", fails))
 if fails > 0 then
   error(fails .. " test failures")

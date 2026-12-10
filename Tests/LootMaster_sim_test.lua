@@ -103,6 +103,18 @@ check("boss recorded", #ev.bosses == 1 and ev.bosses[1].encounterId == 663)
 grubb.LM._test.OnEncounterEnd(664, "Wipe", 0, 40, 0)
 check("failed encounter ignored", #ev.bosses == 1)
 
+-- Group loot: every roll line carries the item link and often no looter name.
+-- None of them may add the item again (seen live: one drop became 23 entries).
+for _, m in ipairs({
+  "Mira has selected Greed for: " .. HELM_LINK,
+  "You have selected Need for: " .. HELM_LINK,
+  "Greed Roll - 87 for " .. HELM_LINK .. " by Mira",
+  "Mira receives loot: " .. HELM_LINK .. ".",
+}) do
+  grubb.LM._test.OnChatLoot(m, "")
+end
+check("group loot roll lines add nothing", #ev.entries == 0, #ev.entries)
+
 grubb.LM._test.OnChatLoot("You receive loot: " .. HELM_LINK .. ".", "Grubb")
 check("own loot added", #ev.entries == 1 and ev.entries[1].itemId == HELM and ev.entries[1].encounterId == 663)
 mira.LM._test.OnChatLoot("You receive loot: " .. HELM_LINK .. ".", "Mira")
@@ -423,6 +435,46 @@ do
   tok.GR.Comm:SendRaid(tok.GR.Protocol.EncodeLME("Tok", 1, ev2.entries[2].id))
   sim:Run(1)
   check("forged roll end ignored", mira.LM._test.PopupEntry() ~= nil and ev2.entries[2].state == "rolling")
+end
+
+-- Group loot without the addon: the game's "X won" line adds the item once with
+-- its winner; "You won" plus "You receive loot" stays one entry; an item shown
+-- in the loot window gets the winner instead of a second entry.
+do
+  local g = grubb
+  local ev3 = g.LM:StartEvening()
+  local CUFFS = "|cffa335ee|Hitem:16672::::::::60:::::|h[Stulpen der Elemente]|h|r"
+  local before = #ev3.entries
+  for _, m in ipairs({
+    "Mira has selected Need for: " .. CUFFS,
+    "Tok has selected Greed for: " .. CUFFS,
+    "Need Roll - 87 for " .. CUFFS .. " by Mira",
+    "Mira won: " .. CUFFS,
+    "Mira receives loot: " .. CUFFS .. ".",
+  }) do
+    g.LM._test.OnChatLoot(m, "")
+  end
+  local e = ev3.entries[#ev3.entries]
+  check("group loot win adds the item once", #ev3.entries == before + 1, #ev3.entries - before)
+  check("group loot win records the winner", e.itemId == 16672 and LL.LastAward(e).winner == "Mira" and e.state == "delivered")
+
+  g.LM._test.OnChatLoot("You won: " .. CUFFS, "")
+  g.LM._test.OnChatLoot("You receive loot: " .. CUFFS .. ".", "Grubb")
+  e = ev3.entries[#ev3.entries]
+  check("own group loot win is one entry", #ev3.entries == before + 2 and LL.LastAward(e).winner == "Grubb")
+
+  g.env.GetNumLootItems = function() return 1 end
+  g.env.GetLootSlotLink = function() return CUFFS end
+  g.env.GetLootSlotInfo = function() return 1, "Stulpen", 1, nil, 4 end
+  g.env.GetLootSourceInfo = function() return "Creature-0-1-2-3-4-5" end
+  g.LM._test.OnLootOpened()
+  check("loot window adds the drop", #ev3.entries == before + 3 and ev3.entries[#ev3.entries].state == "open")
+  g.LM._test.OnChatLoot("Tok won: " .. CUFFS, "")
+  e = ev3.entries[#ev3.entries]
+  check("win after the loot window fills that entry", #ev3.entries == before + 3 and LL.LastAward(e).winner == "Tok")
+  g.env.GetNumLootItems = function() return 0 end
+  g.LM._test.OnChatLoot("You receive loot: " .. CUFFS .. ".", "Grubb")
+  check("own loot later is not swallowed by the window count", #ev3.entries == before + 4)
 end
 
 print(string.format("\n%d failures", fails))
