@@ -1,6 +1,6 @@
 # AngryMurlocs Changelog
 
-## Unreleased
+## 0.13.0
 
 - Workshop job detail uses Manage request in the header instead of a second button at the bottom; prepare-delivery fits its label in the row
 - Workshop amount picker sits in the item row next to I’ll help, instead of covering the list
