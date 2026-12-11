@@ -1,6 +1,6 @@
 # AngryMurlocs Changelog
 
-## Unreleased
+## 0.13.1
 
 - Overview lists open raid and standing workshop jobs for everyone, above your own pledges
 - Overview job rows show the type badge (Raid, Standing, Item, Enchant) like the workshop board

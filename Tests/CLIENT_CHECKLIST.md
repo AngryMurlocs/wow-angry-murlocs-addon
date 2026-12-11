@@ -124,8 +124,8 @@ Nur im Spiel prüfbar. Build, Instanz und Ergebnis notieren.
 
 - [ ] Hauptreiter: Übersicht · Gildenwerkstatt · Wanted · Raids · Einstellungen; aktiv dunkelgrün+Gold, inaktiv dunkelrot+Gold.
 - [ ] Kopf: Gildenname links, Version rechts; darunter kurzer Wanted-Abgleich-Status.
-- [ ] **Gildenaufträge:** offene Raid- und Daueraufträge für alle sichtbar (auch ohne Zusage); Mengen-Jobs erscheinen hier nicht; „Zum Auftrag“ öffnet Detail mit Zurück zur Übersicht; Titel mit Badge [Raid]/[Dauerhaft].
-- [ ] **Für dich:** nur eigene offene Werkstatt-Zusagen; zwei Zusagen → beide „Zum Auftrag“ öffnen jeweils den richtigen Eintrag; geänderte Zusage nach Rückkehr sofort sichtbar; Titel mit Badge [Gegenstand]/[Verzauberung]/[Raid]/[Dauerhaft].
+- [ ] **Gildenaufträge:** offene Raid- und Daueraufträge für alle sichtbar (auch ohne Zusage); Mengen-Jobs erscheinen hier nicht; „Zum Auftrag“ öffnet Detail mit Zurück zur Übersicht; Titel mit Badge [Raid]/[Dauerhaft]; Icon+Titel+Meta lesbar (nicht nur Button); Sektion nicht unnötig hoch.
+- [ ] **Für dich:** nur eigene offene Werkstatt-Zusagen; zwei Zusagen → beide „Zum Auftrag“ öffnen jeweils den richtigen Eintrag; geänderte Zusage nach Rückkehr sofort sichtbar; Titel mit Badge [Gegenstand]/[Verzauberung]/[Raid]/[Dauerhaft]; darunter Feed sichtbar.
 
 - [ ] **Neues aus der Gilde:** bestehender Sitzungs-Feed (Level-Up / Sichtung / …); Leerzustand verständlich; keine Raid-Entwürfe.
 - [ ] Details/Hilfe erreichbar ohne Für-dich/Feed zu verdecken; Statuskarten + Position/Pins/Sync liegen unter Details.
