@@ -1,5 +1,9 @@
 # AngryMurlocs Changelog
 
+## Unreleased
+
+- Officers (Gezeitenorakel, Orakel, Gezeitenlord) can open the loot window in a raid and track loot for the export without handing it out
+
 ## 0.13.1
 
 - Overview lists open raid and standing workshop jobs for everyone, above your own pledges

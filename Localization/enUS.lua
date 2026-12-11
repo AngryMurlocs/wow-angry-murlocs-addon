@@ -561,6 +561,7 @@ BINDING_NAME_ANGRYMURLOCS_JOKE_TOWN = "Schmäh · Town & daily life (/y)"
 L["LOOT_WINDOW_TITLE"] = "Angry Murlocs · Loot"
 L["LOOT_STATUS_MASTER"] = "Loot master: %s"
 L["LOOT_STATUS_YOU"] = "that's you"
+L["LOOT_STATUS_TRACKING"] = "you are tracking loot"
 L["LOOT_STATUS_NO_RAID"] = "Not in a raid. Past evenings stay available for export."
 L["LOOT_BTN_EXPORT"] = "Create string"
 L["LOOT_BTN_EVENING_START"] = "Start evening"
@@ -630,7 +631,7 @@ L["LOOT_CHAT_DELIVERED"] = "%s handed over to %s."
 L["LOOT_WHISPER_COME_TRADE"] = "Please come to me so I can trade you %s."
 L["LOOT_WHISPERED"] = "%s is too far away to trade; whispered them to come over."
 L["LOOT_TOO_FAR"] = "%s is too far away to trade."
-L["LOOT_WINDOW_NO_ACCESS"] = "The loot window is only for the raid lead and the loot master."
+L["LOOT_WINDOW_NO_ACCESS"] = "The loot window is only for the raid lead, the loot master and officers."
 
 -- Frozen English copy for U.L fallback (deDE mutates AngryMurlocsLocale in place).
 AngryMurlocsLocaleEN = {}

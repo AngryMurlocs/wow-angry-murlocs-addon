@@ -202,6 +202,14 @@ local W = LL.CanOpenWindow
 check("authority in raid opens", W({ inRaid = true, isAuthority = true }))
 check("authority outside raid denied", not W({ inRaid = false, isAuthority = true }))
 check("raider denied", not W({ inRaid = true, isAuthority = false }))
+check("tracker in raid opens", W({ inRaid = true, isTracker = true }))
+check("tracker outside raid denied", not W({ inRaid = false, isTracker = true }))
+
+-- Guild ranks that may track loot without handing it out.
+check("tracker ranks", LL.IsTrackerRank("Gezeitenorakel") and LL.IsTrackerRank("Orakel") and LL.IsTrackerRank("Gezeitenlord"))
+check("tracker rank with spaces around", LL.IsTrackerRank(" Orakel "))
+check("other ranks are no trackers", not LL.IsTrackerRank("Murloc") and not LL.IsTrackerRank("Orakelchen")
+  and not LL.IsTrackerRank("") and not LL.IsTrackerRank(nil))
 
 -- Sequence numbers (replay guard)
 check("next seq rises from stored", LL.NextSeq(5, 3) == 6)

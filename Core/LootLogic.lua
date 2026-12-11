@@ -548,12 +548,23 @@ function LL.IsAuthority(o)
   return o.leader ~= nil and same(name, o.leader)
 end
 
--- Only the authority opens the loot master window, and only in a raid.
--- Everyone else still gets the roll popup.
--- o: { inRaid, isAuthority }
+-- Guild ranks that may track loot in a raid without being the loot master:
+-- they open the window, record into their own evening and export it, but
+-- cannot start rolls or hand out items.
+LL.TRACKER_RANKS = { Gezeitenorakel = true, Orakel = true, Gezeitenlord = true }
+
+function LL.IsTrackerRank(rankName)
+  if type(rankName) ~= "string" then return false end
+  local name = rankName:match("^%s*(.-)%s*$")
+  return LL.TRACKER_RANKS[name] == true
+end
+
+-- Only the authority and trackers open the loot master window, and only in a
+-- raid. Everyone else still gets the roll popup.
+-- o: { inRaid, isAuthority, isTracker }
 function LL.CanOpenWindow(o)
   o = o or {}
-  return (o.inRaid and o.isAuthority) and true or false
+  return (o.inRaid and (o.isAuthority or o.isTracker)) and true or false
 end
 
 -- Message checks ------------------------------------------------------------

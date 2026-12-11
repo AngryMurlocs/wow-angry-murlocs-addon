@@ -42,6 +42,7 @@ Die meisten Funktionen leben vom Austausch mit der Gilde. Je mehr Gildenmitglied
 - Meldungen warten, bis du aus dem Kampf bist, und erscheinen nacheinander statt übereinander.
 
 ### Beute im Raid (Plündermeister)
+- Die Gildenränge Gezeitenorakel, Orakel und Gezeitenlord können im Raid auch ohne Plündermeister-Rolle mitschreiben: Beutefenster öffnen, „Abend starten“, am Ende „String erstellen“. Verteilen können sie nicht. Pro Raid nur einen String importieren.
 - `/am loot` öffnet das Beutefenster, aber nur für den Plündermeister im Raid: die Raidleitung, wen sie mit „Plündermeister…“ bestimmt, und bei Beuteart Plündermeister auch den Plündermeister des Spiels. Jeder Client prüft jede Beute-Nachricht selbst gegen den eigenen Raid (siehe `docs/loot-master.md`).
 - Items aus dem Beutefenster und eigene Beute landen in der Liste (ab „rar“, einstellbar mit `/am loot quality 0-5`).
 - Bei Gruppen-Loot mit den normalen Bedarf/Gier-Würfen trägt das Addon jedes Item einmal mit Gewinner und Wurf ein, auch ohne Würfeln über das Addon.

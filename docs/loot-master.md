@@ -10,7 +10,13 @@ Eine Markierung in der Offiziersnotiz gibt es nicht mehr: Normale Ränge können
 
 ## Wer das Beutefenster öffnen darf
 
-`/am loot` öffnet das Fenster nur für den Plündermeister (siehe oben) und nur im Raid. Alle anderen bekommen stattdessen die Zeile „Das Loot-Fenster ist nur für Raidleitung und Plündermeister.“ Das Würfelfenster bekommt trotzdem jeder im Raid, wenn gewürfelt wird.
+`/am loot` öffnet das Fenster nur im Raid und nur für den Plündermeister (siehe oben) und für Mitschreiber (siehe unten). Alle anderen bekommen stattdessen die Zeile „Das Loot-Fenster ist nur für Raidleitung, Plündermeister und Offiziere.“ Das Würfelfenster bekommt trotzdem jeder im Raid, wenn gewürfelt wird.
+
+## Mitschreiber: Offiziere, die nur mitschreiben
+
+Die Gildenränge **Gezeitenorakel**, **Orakel** und **Gezeitenlord** (`LL.TRACKER_RANKS`, Rang laut `GetGuildInfo("player")`) dürfen im Raid das Beutefenster öffnen, ohne Plündermeister zu sein. Sie schreiben in einen **eigenen Abend** mit, was ihr Client sieht: Items aus dem Beutefenster, eigene Beute, Gewinner beim Gruppen-Loot („X gewinnt: …“) und Bosse, solange ihr Abend läuft. Daraus erstellen sie selbst den String für murlocs.eu. Würfeln starten, zuweisen, übergeben und den Plündermeister bestimmen können sie nicht; dafür bleibt der Plündermeister zuständig.
+
+Schreiben Plündermeister und Mitschreiber am selben Abend beide mit, entstehen zwei Strings mit eigenen Eintrags-IDs. Auf der Webseite nur **einen** davon importieren, sonst stehen die Items doppelt da. Den Rang prüft jeder Client nur für sich selbst; über Addon-Nachrichten bekommt ein Mitschreiber keine Rechte bei anderen.
 
 Verliert man die Rolle, während das Fenster offen ist (Raidleitung abgegeben, jemand anderen bestimmt, Raid verlassen), schließt es sich.
 
