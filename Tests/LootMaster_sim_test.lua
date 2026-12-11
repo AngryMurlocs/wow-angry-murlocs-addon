@@ -343,7 +343,7 @@ end
 -- Window access: only the authority (raid leader / appointed / master looter).
 local function LastPrint(c) return c.prints[#c.prints] or "" end
 check("raider cannot open the window", mira.LM:Toggle() == false
-  and LastPrint(mira):find("only for the raid lead and the loot master", 1, true) ~= nil)
+  and LastPrint(mira):find("only for the raid lead, the loot master and officers", 1, true) ~= nil)
 check("leader may open the window", grubb.LM:Toggle() == true)
 grubb.LM:Toggle()
 grubb.LM:SetMaster("Jorn")
@@ -475,6 +475,38 @@ do
   g.env.GetNumLootItems = function() return 0 end
   g.LM._test.OnChatLoot("You receive loot: " .. CUFFS .. ".", "Grubb")
   check("own loot later is not swallowed by the window count", #ev3.entries == before + 4)
+end
+
+-- Officer ranks track loot on their own: they open the window, record items,
+-- winners and bosses into their own evening and export it, but hand out nothing.
+do
+  local CUFFS = "|cffa335ee|Hitem:16672::::::::60:::::|h[Stulpen der Elemente]|h|r"
+  tok.env.GetGuildInfo = function() return "Angry Murlocs", "Orakel", 2 end
+  mira.env.GetGuildInfo = function() return "Angry Murlocs", "Murloc", 5 end
+  check("officer rank tracks but is no loot master", tok.LM:IsTracker() and not tok.LM:IsMaster())
+  check("other ranks do not track", not mira.LM:IsTracker())
+  check("tracker may open the window", tok.LM:Toggle() == true)
+  tok.LM:Toggle()
+  check("raider still cannot open the window", mira.LM:Toggle() == false)
+
+  check("tracker may start an own evening", tok.LM:StartEvening() ~= nil)
+  tok.LM._test.OnEncounterEnd(3069, "General Drakkisath", 0, 10, 1)
+  tok.LM._test.OnChatLoot("Mira won: " .. CUFFS .. " |cff818181(Need - 87)|r", "")
+  local tev = tok.LM._test.ActiveEvening()
+  local te = tev and tev.entries[#tev.entries]
+  check("tracker records into an own evening", tev and tev.master == "Tok" and #tev.bosses == 1
+    and te and te.itemId == 16672 and LL.LastAward(te).winner == "Mira" and te.encounterId == 3069)
+  tok.LM:Award(te, "Tok", "manual")
+  check("tracker cannot hand out", LL.LastAward(te).winner == "Mira" and #te.awards == 1)
+  local tokChat = #tok.chat
+  tok.LM:StartRoll(te)
+  check("tracker cannot start rolls", te.state ~= "rolling" and #tok.chat == tokChat)
+
+  tok.env.IsInRaid = function() return false end
+  check("tracker outside a raid has no access", not tok.LM:IsTracker() and tok.LM:Toggle() == false)
+  tok.env.IsInRaid = function() return true end
+  tok.env.GetGuildInfo = function() return "Angry Murlocs" end
+  mira.env.GetGuildInfo = function() return "Angry Murlocs" end
 end
 
 print(string.format("\n%d failures", fails))

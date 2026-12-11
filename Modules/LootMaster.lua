@@ -203,11 +203,23 @@ function LM:IsMaster()
   return IsAuthorityName(MyName())
 end
 
+-- Officer ranks (LL.TRACKER_RANKS) in a raid record loot into their own evening.
+function LM:IsTracker()
+  if not IsInRaid or not IsInRaid() or not GetGuildInfo then return false end
+  local _, rankName = GetGuildInfo("player")
+  return LL.IsTrackerRank(U.Plain(rankName))
+end
+
+-- Who writes loot down: the loot master and trackers.
+function LM:IsRecorder()
+  return self:IsMaster() or self:IsTracker()
+end
+
 -- Who may open the loot window (LL.CanOpenWindow). Raiders without access
 -- still get the roll popup.
 local function CanOpenWindow()
   local inRaid = IsInRaid and IsInRaid() and true or false
-  return LL.CanOpenWindow({ inRaid = inRaid, isAuthority = LM:IsMaster() })
+  return LL.CanOpenWindow({ inRaid = inRaid, isAuthority = LM:IsMaster(), isTracker = LM:IsTracker() })
 end
 
 function LM:MasterName()
@@ -314,7 +326,7 @@ local function QualityOf(link)
 end
 
 local function OnLootOpened()
-  if not LM:IsMaster() then return end
+  if not LM:IsRecorder() then return end
   local minQ = Settings().minQuality
   for slot = 1, (GetNumLootItems() or 0) do
     local link = U.Plain(GetLootSlotLink(slot))
@@ -390,7 +402,7 @@ local function OnRollWon(msg)
 end
 
 local function OnChatLoot(msg)
-  if not LM:IsMaster() then return end
+  if not LM:IsRecorder() then return end
   msg = U.Plain(msg)
   if OnRollWon(msg) then return end
   if not LL.IsSelfLoot(msg, SelfLootFormats()) then return end
@@ -409,7 +421,7 @@ end
 local function OnEncounterEnd(encounterId, name, _, _, success)
   if U.Plain(success) ~= 1 then return end
   local ev = ActiveEvening()
-  if not ev or not LM:IsMaster() then return end
+  if not ev or not LM:IsRecorder() then return end
   LL.AddBoss(ev, U.Plain(encounterId), U.Plain(name) or "", Now())
   RequestRefresh()
 end
@@ -1115,7 +1127,7 @@ local STATE_KEYS = {
 }
 
 local function ShownEvening()
-  if not LM:IsMaster() and observed and not viewIndex then return observed, false end
+  if not LM:IsRecorder() and observed and not viewIndex then return observed, false end
   local st = Store()
   if not st or #st.evenings == 0 then return nil, false end
   local idx = viewIndex or #st.evenings
@@ -1403,12 +1415,14 @@ Refresh = function()
   local masterName = LM:MasterName()
   if IsInRaid and IsInRaid() then
     frame.status:SetText(string.format(U.L("LOOT_STATUS_MASTER"), masterName or "?")
-      .. (master and (" · " .. U.L("LOOT_STATUS_YOU")) or ""))
+      .. (master and (" · " .. U.L("LOOT_STATUS_YOU")) or "")
+      .. ((not master and LM:IsTracker()) and (" · " .. U.L("LOOT_STATUS_TRACKING")) or ""))
   else
     frame.status:SetText(U.L("LOOT_STATUS_NO_RAID"))
   end
   frame.eveningBtn:SetText(U.L(ActiveEvening() and "LOOT_BTN_EVENING_END" or "LOOT_BTN_EVENING_START"))
-  SetEnabled(frame.eveningBtn, master or ActiveEvening() ~= nil, master or ActiveEvening() ~= nil)
+  local recorder = LM:IsRecorder()
+  SetEnabled(frame.eveningBtn, recorder or ActiveEvening() ~= nil, recorder or ActiveEvening() ~= nil)
   local leads = IsLeader() and IsInRaid() and true or false
   SetEnabled(frame.masterBtn, leads, leads)
   SetEnabled(frame.exportBtn, ev ~= nil and ev ~= observed, true)
