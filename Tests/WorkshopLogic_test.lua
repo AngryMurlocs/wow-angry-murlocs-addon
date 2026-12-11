@@ -278,6 +278,32 @@ do
 end
 
 do
+  local ws = WL.Ensure({})
+  local qty = WL.ApplyAction(ws, {
+    op = "publish", kind = "help", title = "Pots",
+    targetQty = 10, itemId = 118, deliveryMethod = "mail",
+  }, "Alice-Realm", nil, 600)
+  local stand = WL.ApplyAction(ws, {
+    op = "publish", kind = "help", title = "Herb run",
+    profKey = "herb",
+  }, "Alice-Realm", nil, 601)
+  local raid = WL.ApplyAction(ws, {
+    op = "publish", kind = "help", title = "MC mats",
+    targetQty = 20, itemId = 17010, deliveryMethod = "mail",
+    raidPin = true, softTrust = true,
+  }, "Alice-Realm", nil, 602)
+  local guild = WL.ListOverviewGuild(ws)
+  check("ListOverviewGuild has 2", #guild == 2, #guild)
+  local ids = {}
+  for i = 1, #guild do ids[guild[i].id] = true end
+  check("ListOverviewGuild has standing", ids[stand.id] == true)
+  check("ListOverviewGuild has raid", ids[raid.id] == true)
+  check("ListOverviewGuild skips qty", ids[qty.id] ~= true)
+  check("ListOverviewGuild raid first", guild[1].id == raid.id)
+  check("ListForYou still empty for creator", #WL.ListForYou(ws, "Alice-Realm") == 0)
+end
+
+do
   check("general appointment", WL.IsGeneralJob({ title = "meet", kind = "help" }))
   check("qty is not general", not WL.IsGeneralJob({ targetQty = 5, itemId = 1 }))
   check("enchant recipe not general", not WL.IsGeneralJob({ recipeId = 99, title = "ench" }))
