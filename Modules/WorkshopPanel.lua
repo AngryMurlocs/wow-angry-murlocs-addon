@@ -3266,3 +3266,7 @@ end
 function UI.WorkshopDisplayTitle(e)
   return F.DisplayTitle(e)
 end
+
+function UI.WorkshopEntryKindBadge(e)
+  return F.EntryKindBadge(e)
+end

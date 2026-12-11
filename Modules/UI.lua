@@ -109,7 +109,8 @@ local TAB_TITLES = {
   admin = "TAB_ADMIN",
 }
 
-local FOR_YOU_ROWS = 4
+local GUILD_JOB_ROWS = 3
+local FOR_YOU_ROWS = 3
 local FOR_YOU_ROW_H = 44
 
 -- Hide Admin while the panel is only a placeholder. Keep officer gate for later.
@@ -860,6 +861,147 @@ local function ForYouIcon(itemId)
   return "Interface\\Icons\\INV_Misc_Bag"
 end
 
+local function OverviewJobIcon(e)
+  if not e then return "Interface\\Icons\\INV_Misc_Bag" end
+  local itemId = tonumber(e.itemId)
+  if (not itemId) and type(e.items) == "table" and e.items[1] then
+    itemId = tonumber(e.items[1].itemId)
+  end
+  if itemId then return ForYouIcon(itemId) end
+  if e.raidPin then return "Interface\\Icons\\INV_Misc_Head_Dragon_01" end
+  return "Interface\\Icons\\INV_Misc_Note_01"
+end
+
+local function OverviewTitle(e)
+  local title = (UI.WorkshopDisplayTitle and UI.WorkshopDisplayTitle(e)) or (e and e.title) or ""
+  local badge = UI.WorkshopEntryKindBadge and UI.WorkshopEntryKindBadge(e)
+  if badge and badge ~= "" then
+    return badge .. " " .. title
+  end
+  return title
+end
+
+local function OverviewGuildJobMeta(e, WL)
+  if not e then return "" end
+  if e.raidPin then
+    if e.targetQty and WL and WL.FreePledgeSlots then
+      return string.format(U.L("WORKSHOP_STATUS_FREE"), WL.FreePledgeSlots(e))
+    end
+    return ""
+  end
+  local who = nil
+  if type(e.assignees) == "table" then
+    for k in pairs(e.assignees) do
+      who = k
+      break
+    end
+  end
+  if who then
+    local short = (U.ShortName and U.ShortName(who)) or who
+    return string.format(U.L("WORKSHOP_ASSIGNED"), short)
+  end
+  return U.L("WORKSHOP_UNASSIGNED")
+end
+
+local function WireOverviewJobRow(row)
+  -- row is a Frame (no OnClick); wire the Button only.
+  if row.goBtn then
+    row.goBtn:SetScript("OnClick", function()
+      if not row.entryId then return end
+      if UI.OpenWorkshopEntry then
+        UI.OpenWorkshopEntry(row.entryId, { returnTo = "general" })
+      end
+    end)
+  end
+end
+
+--- FontStrings keep width 0 if parent was 0-wide at create; refresh explicitly.
+local function LayoutOverviewJobRowText(row)
+  if not row or not row.titleFS then return end
+  local w = row:GetWidth() or 0
+  local textW = math.max(40, w - 160)
+  row.titleFS:ClearAllPoints()
+  row.titleFS:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 8, 2)
+  row.titleFS:SetWidth(textW)
+  row.metaFS:ClearAllPoints()
+  row.metaFS:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 8, -2)
+  row.metaFS:SetWidth(textW)
+end
+
+local function SizeOverviewHost(host, count, maxRows)
+  if not host then return end
+  local n = math.max(1, math.min(maxRows, math.max(0, count)))
+  host:SetHeight(n * FOR_YOU_ROW_H)
+end
+
+--- Re-anchor Für dich + feed under the (possibly shorter) guild-jobs host.
+local function LayoutOverviewSections()
+  if not gen.guildJobHdr or not gen.guildJobHost or not gen.forYouHdr then return end
+  local gap = T.GAP or 16
+  local inset = T.INSET or 8
+  local guildY = -22 - gap
+  gen.guildJobHdr:ClearAllPoints()
+  gen.guildJobHdr:SetPoint("TOPLEFT", inset, guildY)
+  gen.guildJobHost:ClearAllPoints()
+  gen.guildJobHost:SetPoint("TOPLEFT", inset, guildY - 18)
+  gen.guildJobHost:SetPoint("TOPRIGHT", -inset, guildY - 18)
+
+  local guildH = gen.guildJobHost:GetHeight() or FOR_YOU_ROW_H
+  local forYouY = guildY - 18 - guildH - gap
+  gen.forYouHdr:ClearAllPoints()
+  gen.forYouHdr:SetPoint("TOPLEFT", inset, forYouY)
+  if gen.forYouHost then
+    gen.forYouHost:ClearAllPoints()
+    gen.forYouHost:SetPoint("TOPLEFT", inset, forYouY - 18)
+    gen.forYouHost:SetPoint("TOPRIGHT", -inset, forYouY - 18)
+  end
+
+  local forYouH = (gen.forYouHost and gen.forYouHost:GetHeight()) or FOR_YOU_ROW_H
+  local feedHdrY = forYouY - 18 - forYouH - gap
+  if gen.feedHdr then
+    gen.feedHdr:ClearAllPoints()
+    gen.feedHdr:SetPoint("TOPLEFT", inset, feedHdrY)
+  end
+  gen.feedTopY = feedHdrY - 16
+  if gen.feedScroll and generalPanel and ApplyBottomLayout then
+    ApplyBottomLayout()
+  end
+end
+
+local function ApplyGuildJobCards()
+  if not gen.guildJobRows then return end
+  local WL = GR.WorkshopLogic
+  local list = {}
+  if WL and WL.ListOverviewGuild then
+    local scope = U.GetScopeDB and U.GetScopeDB()
+    if scope then
+      if U.EnsureScopeTable then U.EnsureScopeTable(scope) end
+      local ws = WL.Ensure(scope.workshop)
+      list = WL.ListOverviewGuild(ws) or {}
+    end
+  end
+  SizeOverviewHost(gen.guildJobHost, #list, GUILD_JOB_ROWS)
+  if gen.guildJobEmpty then
+    if #list == 0 then gen.guildJobEmpty:Show() else gen.guildJobEmpty:Hide() end
+  end
+  for i = 1, GUILD_JOB_ROWS do
+    local row = gen.guildJobRows[i]
+    local e = list[i]
+    if row and e then
+      row.entryId = e.id
+      row.icon:SetTexture(OverviewJobIcon(e))
+      row.titleFS:SetText(OverviewTitle(e))
+      if T and T.SetTextColor then T.SetTextColor(row.titleFS, T.GOLD) end
+      row.metaFS:SetText(OverviewGuildJobMeta(e, WL))
+      row:Show()
+      LayoutOverviewJobRowText(row)
+    elseif row then
+      row.entryId = nil
+      row:Hide()
+    end
+  end
+end
+
 local function ApplyForYouCards()
   if not gen.forYouRows then return end
   local WL = GR.WorkshopLogic
@@ -873,6 +1015,7 @@ local function ApplyForYouCards()
       list = WL.ListForYou(ws, me) or {}
     end
   end
+  SizeOverviewHost(gen.forYouHost, #list, FOR_YOU_ROWS)
   if gen.forYouEmpty then
     if #list == 0 then gen.forYouEmpty:Show() else gen.forYouEmpty:Hide() end
   end
@@ -886,8 +1029,7 @@ local function ApplyForYouCards()
         itemId = tonumber(e.items[1].itemId)
       end
       row.icon:SetTexture(ForYouIcon(itemId))
-      local title = (UI.WorkshopDisplayTitle and UI.WorkshopDisplayTitle(e)) or (e.title or "")
-      row.titleFS:SetText(title)
+      row.titleFS:SetText(OverviewTitle(e))
       if T and T.SetTextColor then T.SetTextColor(row.titleFS, T.GOLD) end
       local meKey = WL.CharKey and WL.CharKey(U.PlayerName and U.PlayerName() or "") or ""
       local mine = e.assignees and meKey and e.assignees[meKey]
@@ -900,6 +1042,7 @@ local function ApplyForYouCards()
         row.metaFS:SetText(U.L("GENERAL_YOUR_SIGNUP"))
       end
       row:Show()
+      LayoutOverviewJobRowText(row)
     elseif row then
       row.entryId = nil
       row:Hide()
@@ -1008,7 +1151,9 @@ function UI:RefreshGeneral()
 
   ApplyPrivacyButtons()
   UI:UpdateSyncButtons()
+  ApplyGuildJobCards()
   ApplyForYouCards()
+  LayoutOverviewSections()
   ApplyFeedLines()
 end
 
@@ -1094,8 +1239,65 @@ local function BuildGeneralPanel(parent)
   gen.syncText:SetJustifyH("LEFT")
   T.SetTextColor(gen.syncText, T.MUTED)
 
-  -- B) For you (workshop pledges only)
-  local forYouY = -22 - T.GAP
+  local function MakeOverviewJobRow(host, index)
+    local row = CreateFrame("Frame", nil, host)
+    row:SetHeight(FOR_YOU_ROW_H - 4)
+    row:SetPoint("TOPLEFT", 0, -((index - 1) * FOR_YOU_ROW_H))
+    row:SetPoint("TOPRIGHT", 0, -((index - 1) * FOR_YOU_ROW_H))
+    T.ApplyPanelBackdrop(row, T.BG_ALT)
+    local baseLevel = (row.GetFrameLevel and row:GetFrameLevel()) or 1
+    row.icon = row:CreateTexture(nil, "ARTWORK")
+    row.icon:SetSize(28, 28)
+    row.icon:SetPoint("LEFT", 6, 0)
+    row.icon:SetTexture("Interface\\Icons\\INV_Misc_Bag")
+    if row.icon.SetDrawLayer then row.icon:SetDrawLayer("ARTWORK", 1) end
+    row.goBtn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+    row.goBtn:SetSize(110, 22)
+    row.goBtn:SetPoint("RIGHT", -6, 0)
+    row.goBtn:SetText(U.L("GENERAL_TO_JOB"))
+    if row.goBtn.SetFrameLevel then row.goBtn:SetFrameLevel(baseLevel + 5) end
+    WireOverviewJobRow(row)
+    row.titleFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    row.titleFS:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 8, 2)
+    row.titleFS:SetWidth(200)
+    row.titleFS:SetJustifyH("LEFT")
+    row.titleFS:SetWordWrap(false)
+    row.metaFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.metaFS:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 8, -2)
+    row.metaFS:SetWidth(200)
+    row.metaFS:SetJustifyH("LEFT")
+    row.metaFS:SetWordWrap(false)
+    T.SetTextColor(row.metaFS, T.TEXT_BODY or T.TEXT)
+    row:SetScript("OnSizeChanged", function(self)
+      LayoutOverviewJobRowText(self)
+    end)
+    row:Hide()
+    return row
+  end
+
+  -- B) Guild jobs (raid / standing — visible to everyone)
+  local guildY = -22 - T.GAP
+  gen.guildJobHdr = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  gen.guildJobHdr:SetPoint("TOPLEFT", T.INSET, guildY)
+  gen.guildJobHdr:SetText(U.L("GENERAL_GUILD_JOBS"))
+  T.SetTextColor(gen.guildJobHdr, T.GOLD)
+
+  gen.guildJobHost = CreateFrame("Frame", nil, parent)
+  gen.guildJobHost:SetPoint("TOPLEFT", T.INSET, guildY - 18)
+  gen.guildJobHost:SetPoint("TOPRIGHT", -T.INSET, guildY - 18)
+  gen.guildJobHost:SetHeight(GUILD_JOB_ROWS * FOR_YOU_ROW_H)
+
+  gen.guildJobRows = {}
+  for i = 1, GUILD_JOB_ROWS do
+    gen.guildJobRows[i] = MakeOverviewJobRow(gen.guildJobHost, i)
+  end
+
+  gen.guildJobEmpty = gen.guildJobHost:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  gen.guildJobEmpty:SetPoint("TOPLEFT", 4, -4)
+  gen.guildJobEmpty:SetText(U.L("GENERAL_GUILD_JOBS_EMPTY"))
+
+  -- C) For you (workshop pledges only)
+  local forYouY = guildY - 18 - (GUILD_JOB_ROWS * FOR_YOU_ROW_H) - T.GAP
   gen.forYouHdr = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   gen.forYouHdr:SetPoint("TOPLEFT", T.INSET, forYouY)
   gen.forYouHdr:SetText(U.L("GENERAL_FOR_YOU"))
@@ -1108,45 +1310,14 @@ local function BuildGeneralPanel(parent)
 
   gen.forYouRows = {}
   for i = 1, FOR_YOU_ROWS do
-    local row = CreateFrame("Frame", nil, gen.forYouHost)
-    row:SetHeight(FOR_YOU_ROW_H - 4)
-    row:SetPoint("TOPLEFT", 0, -((i - 1) * FOR_YOU_ROW_H))
-    row:SetPoint("TOPRIGHT", 0, -((i - 1) * FOR_YOU_ROW_H))
-    T.ApplyPanelBackdrop(row, T.BG_ALT)
-    row.icon = row:CreateTexture(nil, "ARTWORK")
-    row.icon:SetSize(28, 28)
-    row.icon:SetPoint("LEFT", 6, 0)
-    row.icon:SetTexture("Interface\\Icons\\INV_Misc_Bag")
-    row.goBtn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-    row.goBtn:SetSize(110, 22)
-    row.goBtn:SetPoint("RIGHT", -6, 0)
-    row.goBtn:SetText(U.L("GENERAL_TO_JOB"))
-    row.goBtn:SetScript("OnClick", function()
-      if not row.entryId then return end
-      if UI.OpenWorkshopEntry then
-        UI.OpenWorkshopEntry(row.entryId, { returnTo = "general" })
-      end
-    end)
-    row.titleFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    row.titleFS:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 8, 2)
-    row.titleFS:SetPoint("RIGHT", row.goBtn, "LEFT", -8, 0)
-    row.titleFS:SetJustifyH("LEFT")
-    row.titleFS:SetWordWrap(false)
-    row.metaFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.metaFS:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 8, -2)
-    row.metaFS:SetPoint("RIGHT", row.goBtn, "LEFT", -8, 0)
-    row.metaFS:SetJustifyH("LEFT")
-    row.metaFS:SetWordWrap(false)
-    T.SetTextColor(row.metaFS, T.TEXT_BODY or T.TEXT)
-    row:Hide()
-    gen.forYouRows[i] = row
+    gen.forYouRows[i] = MakeOverviewJobRow(gen.forYouHost, i)
   end
 
   gen.forYouEmpty = gen.forYouHost:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   gen.forYouEmpty:SetPoint("TOPLEFT", 4, -4)
   gen.forYouEmpty:SetText(U.L("GENERAL_FOR_YOU_EMPTY"))
 
-  -- C) Guild news feed (existing PushActivity pipeline)
+  -- D) Guild news feed (existing PushActivity pipeline)
   local feedHdrY = forYouY - 18 - (FOR_YOU_ROWS * FOR_YOU_ROW_H) - T.GAP
   gen.feedHdr = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   gen.feedHdr:SetPoint("TOPLEFT", T.INSET, feedHdrY)

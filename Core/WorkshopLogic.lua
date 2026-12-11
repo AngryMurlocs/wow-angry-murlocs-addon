@@ -567,6 +567,27 @@ function WL.ListForYou(ws, viewer)
   return out
 end
 
+--- Open raid-pinned or general (standing/appointment) jobs for Overview (all members).
+function WL.ListOverviewGuild(ws)
+  ws = WL.Ensure(ws)
+  local out = {}
+  for _, e in pairs(ws.entries) do
+    if type(e) == "table" and not e.removed and (e.status or "open") == "open" then
+      if e.raidPin or WL.IsGeneralJob(e) then
+        out[#out + 1] = e
+      end
+    end
+  end
+  table.sort(out, function(a, b)
+    local pa, pb = a.raidPin and true or false, b.raidPin and true or false
+    if pa ~= pb then return pa end
+    local ta, tb = tonumber(a.updatedAt) or 0, tonumber(b.updatedAt) or 0
+    if ta ~= tb then return ta > tb end
+    return tostring(a.id) < tostring(b.id)
+  end)
+  return out
+end
+
 local function SetRaidPin(entry, actor, now, on)
   if on then
     entry.raidPin = true

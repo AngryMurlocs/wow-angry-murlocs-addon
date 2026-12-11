@@ -1,5 +1,10 @@
 # AngryMurlocs Changelog
 
+## 0.13.1
+
+- Overview lists open raid and standing workshop jobs for everyone, above your own pledges
+- Overview job rows show the type badge (Raid, Standing, Item, Enchant) like the workshop board
+
 ## 0.13.0
 
 - Workshop job detail uses Manage request in the header instead of a second button at the bottom; prepare-delivery fits its label in the row
