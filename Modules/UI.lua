@@ -904,7 +904,7 @@ local function OverviewGuildJobMeta(e, WL)
 end
 
 local function WireOverviewJobRow(row)
-  row:SetScript("OnClick", nil)
+  -- row is a Frame (no OnClick); wire the Button only.
   if row.goBtn then
     row.goBtn:SetScript("OnClick", function()
       if not row.entryId then return end
