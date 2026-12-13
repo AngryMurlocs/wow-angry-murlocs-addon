@@ -198,6 +198,10 @@ function WantedLogic.EvaluateDeath(d)
   if d.inDuel then return false, "excluded_duel" end
   if d.instanceType == "pvp" then return false, "excluded_bg" end
   if d.instanceType == "arena" then return false, "excluded_arena" end
+  -- Mind-controlled victims are killed by their own side (e.g. a boss charm).
+  if d.charmed then return false, "excluded_charmed" end
+  -- Guildmates and group members are never Wanted, whatever the recap says.
+  if d.killerFriendly then return false, "friendly_killer" end
   if not d.ctxKnown then return false, "ctx_unknown" end
   if not d.reliable then return false, "unclear_killer" end
   if not d.killerIsPlayer then return false, "not_player" end
