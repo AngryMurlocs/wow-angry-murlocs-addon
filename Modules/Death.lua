@@ -1188,12 +1188,57 @@ local function SnapshotDeath(info, ctx, zone, verdict, recapContext)
   })
 end
 
+-- Mind control: the charm often breaks on (or just before) death, so a charm
+-- seen within CHARM_GRACE seconds of the death still counts.
+local CHARM_GRACE = 15
+local lastCharmedWall
+
+local function PlayerCharmed()
+  for _, api in ipairs({ "UnitIsCharmed", "UnitIsPossessed" }) do
+    local fn = _G[api]
+    if type(fn) == "function" then
+      local ok, v = pcall(fn, "player")
+      if ok and Plain(v) == true then return true end
+    end
+  end
+  return false
+end
+
+local function NoteCharm()
+  if PlayerCharmed() then lastCharmedWall = U.WallTime() end
+end
+
+local function RecentlyCharmed(wall)
+  NoteCharm()
+  return lastCharmedWall ~= nil and (wall or U.WallTime()) - lastCharmedWall <= CHARM_GRACE
+end
+
+-- Guild and group members are friends: they only hit us while we are charmed.
+local function IsFriendlyKiller(killer)
+  if type(killer) ~= "string" or killer == "" then return false end
+  for _, api in ipairs({ "UnitInRaid", "UnitInParty" }) do
+    local fn = _G[api]
+    if type(fn) == "function" then
+      local ok, v = pcall(fn, killer)
+      v = ok and Plain(v) or nil
+      if v ~= nil and v ~= false then return true end
+    end
+  end
+  local wanted = GR:GetModule("Wanted")
+  if wanted and wanted.RefreshGuildMembers then
+    wanted:RefreshGuildMembers()
+    return wanted:IsGuildMember(killer)
+  end
+  return false
+end
+
 local function CaptureDeathContext()
   return {
     ctx = DeathContext(),
     zone = GetZoneText and GetZoneText() or "",
     mapId = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player") or 0,
     wallTime = U.WallTime(),
+    charmed = RecentlyCharmed(),
     npcBoundary = NpcLifeBoundary(),
   }
 end
@@ -1226,6 +1271,8 @@ function Death:BroadcastLocalDeath(info, snapshot, recapContext)
       ctxKnown = ctx.ctxKnown,
       instanceType = ctx.instanceType,
       inDuel = ctx.inDuel,
+      charmed = snapshot.charmed or RecentlyCharmed(snapshot.wallTime),
+      killerFriendly = cause == "player" and IsFriendlyKiller(info.killer),
     })
     verdict = ok and "counted" or why
     if ok then
@@ -1530,9 +1577,12 @@ function Death:OnEnable()
   U.SafeRegisterEvent(f, "DUEL_FINISHED")
   U.SafeRegisterEvent(f, "DUEL_TO_THE_DEATH_REQUESTED")
   U.SafeRegisterEvent(f, "PLAYER_REGEN_ENABLED")
+  U.SafeRegisterEvent(f, "UNIT_FLAGS")
   f:SetScript("OnEvent", function(_, event, ...)
     if event == "PLAYER_DEAD" then
       QueueLocalDeath()
+    elseif event == "UNIT_FLAGS" then
+      if ... == "player" then NoteCharm() end
     elseif event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST" then
       -- Only a confirmed living player ends the death cycle. Ghost release and
       -- unreadable Dead/Ghost values must keep pending work and the claim.

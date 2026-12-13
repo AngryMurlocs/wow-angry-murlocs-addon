@@ -1110,5 +1110,75 @@ do
     and a.deaths[2].data.killer == "AfterNil")
 end
 
+-- Mind control: a boss charms a guildmate and the group kills them.
+-- Neither the charm nor a guild/group killer may land on the Wanted list.
+do
+  local sim, a, b, d = Pair()
+  a.env.UnitIsCharmed = function(token) return token == "player" end
+  Recap(a, { Hit("Mikettv", "Player-1-ABCDEF", sim:Wall(), 1) })
+  d:BroadcastLocalDeath()
+  sim:Run(3)
+  check("charmed victim does not record Wanted", Sim.Entries(a) == 0 and sim:Count("WK") == 0)
+  check("charmed victim still reports the death", b.deaths[1] and b.deaths[1].data.killer == "Mikettv")
+end
+do
+  local sim, a, _, d = Pair()
+  local charmed = true
+  a.env.UnitIsCharmed = function(token) return token == "player" and charmed end
+  Event(d, "UNIT_FLAGS", "player")
+  sim:Run(2)
+  charmed = false
+  Event(d, "UNIT_FLAGS", "player")
+  Recap(a, { Hit("Mikettv", "Player-1-ABCDEF", sim:Wall(), 1) })
+  d:BroadcastLocalDeath()
+  sim:Run(3)
+  check("charm that just broke before death does not record Wanted", Sim.Entries(a) == 0)
+end
+do
+  local sim, a, _, d = Pair()
+  local charmed = true
+  a.env.UnitIsCharmed = function(token) return token == "player" and charmed end
+  Event(d, "UNIT_FLAGS", "player")
+  charmed = false
+  Event(d, "UNIT_FLAGS", "player")
+  sim:Run(120)
+  Recap(a, { Hit("Ganker", "Player-1-ABCDEF", sim:Wall(), 1) })
+  d:BroadcastLocalDeath()
+  sim:Run(3)
+  check("old charm does not hide a later real kill", Sim.Entries(a) == 1)
+end
+do
+  local sim, a, _, d = Pair()
+  a.env.UnitInRaid = function(name) if name == "Mikettv" then return 3 end end
+  Recap(a, { Hit("Mikettv", "Player-1-ABCDEF", sim:Wall(), 1) })
+  d:BroadcastLocalDeath()
+  sim:Run(3)
+  check("raid member killer does not record Wanted", Sim.Entries(a) == 0)
+end
+do
+  local sim, a, _, d = Pair()
+  a.env.UnitInParty = function(name) return name == "Mikettv" end
+  Recap(a, { Hit("Mikettv", "Player-1-ABCDEF", sim:Wall(), 1) })
+  d:BroadcastLocalDeath()
+  sim:Run(3)
+  check("party member killer does not record Wanted", Sim.Entries(a) == 0)
+end
+do
+  local sim, a, _, d = Pair()
+  a.env.GetNumGuildMembers = function() return 2 end
+  a.env.GetGuildRosterInfo = function(i)
+    if i == 1 then return "Bob-Realm" end
+    if i == 2 then return "Mikettv-Realm" end
+  end
+  Recap(a, { Hit("Mikettv", "Player-1-ABCDEF", sim:Wall(), 1) })
+  d:BroadcastLocalDeath()
+  sim:Run(3)
+  check("guild member killer does not record Wanted", Sim.Entries(a) == 0)
+  Recap(a, { Hit("Stranger", "Player-1-ABCD01", sim:Wall(), 1) })
+  d:BroadcastLocalDeath()
+  sim:Run(3)
+  check("non-member killer still records Wanted", Sim.Entries(a) == 1)
+end
+
 print(string.format("\n%d failures", failures))
 if failures > 0 then os.exit(1) end

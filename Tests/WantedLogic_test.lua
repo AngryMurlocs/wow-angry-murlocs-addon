@@ -124,6 +124,10 @@ do
   check("A5 bg", not ok and why == "excluded_bg")
   ok, why = L.EvaluateDeath(with({ instanceType = "arena" }))
   check("A5 arena", not ok and why == "excluded_arena")
+  ok, why = L.EvaluateDeath(with({ charmed = true }))
+  check("A5 mind-controlled victim", not ok and why == "excluded_charmed")
+  ok, why = L.EvaluateDeath(with({ killerFriendly = true }))
+  check("A5 guild or group killer", not ok and why == "friendly_killer")
   ok, why = L.EvaluateDeath(with({ ctxKnown = false }))
   check("A5 unknown context", not ok and why == "ctx_unknown")
   ok, why = L.EvaluateDeath(with({ killer = "" }))
@@ -191,6 +195,18 @@ do
   check("strongest kept", s.wanted.W8 ~= nil and s.wanted.W1 == nil)
   check("origin cap <=2", CountKeys(s.wanted.W8.origins) == 2)
   check("prune reports origin loss", st.removedOrigins > 0)
+end
+
+-- Excluded killers (guild members) are dropped by Prune
+do
+  local s = NewState()
+  L.MergeOrigin(s, cfg, "Mate", "V", { n = 3, seq = 1, t = 1000 }, 1000, {})
+  L.MergeOrigin(s, cfg, "Foe", "V", { n = 1, seq = 1, t = 1000 }, 1000, {})
+  local st = L.Prune(s, cfg, 1000, function(name) return name == "Mate" end)
+  check("prune drops excluded killer", s.wanted.Mate == nil and s.wanted.Foe ~= nil)
+  check("prune counts excluded removals", st.removedExcluded == 1)
+  st = L.Prune(s, cfg, 1000)
+  check("prune without predicate keeps entries", s.wanted.Foe ~= nil and st.removedExcluded == 0)
 end
 
 -- No time expire

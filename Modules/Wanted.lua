@@ -161,8 +161,38 @@ end
 
 local refreshPending = false
 
+-- Guild roster keyed by CharKey. Guildmates only hit us while we are
+-- mind-controlled, so they are never Wanted (entries, syncs, sightings).
+local guildMembers = {}
+
+function Wanted:RefreshGuildMembers()
+  if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then return end
+  local fresh, n = {}, tonumber(GetNumGuildMembers()) or 0
+  for i = 1, n do
+    local name = GetGuildRosterInfo(i)
+    local key = type(name) == "string" and U.CharKey(name)
+    if key then fresh[key] = true end
+  end
+  -- An empty answer while the roster is still loading must not forget members.
+  if n == 0 then return end
+  guildMembers = fresh
+  self:ScheduleRefresh()
+end
+
+function Wanted:IsGuildMember(name)
+  local key = type(name) == "string" and name ~= "" and U.CharKey(name)
+  return key and guildMembers[key] == true or false
+end
+
+local function IsExcluded(name)
+  return Wanted:IsGuildMember(name)
+end
+
 function Wanted:PruneNow()
-  local stats = Logic.Prune(self:State(), cfg, self:Now())
+  local stats = Logic.Prune(self:State(), cfg, self:Now(), IsExcluded)
+  if stats.removedExcluded > 0 then
+    self:Reject("guild_member", string.format("entries=%d", stats.removedExcluded))
+  end
   if stats.removedEntries > 0 or stats.removedOrigins > 0 then
     self:Reject("cap", string.format("entries=%d origins=%d", stats.removedEntries, stats.removedOrigins))
   end
@@ -183,6 +213,10 @@ end
 function Wanted:RecordOwnDeath(killer, zone)
   local key = self:NormalizeKiller(killer)
   if not key then return { ok = false, reason = "bad_names" } end
+  if self:IsGuildMember(key) then
+    self:Reject("guild_member", key)
+    return { ok = false, reason = "guild_member" }
+  end
   local me = U.PlayerName()
   local r = Logic.RecordOwnDeath(self:State(), cfg, self:SelfState(), key, me, zone or "", self:Now())
   if not r.ok then
@@ -210,6 +244,7 @@ end
 function Wanted:ApplySighting(target, zone, reporter, ts, mapId, x, y)
   local key = self:NormalizeKiller(target)
   if not key then return false end
+  if self:IsGuildMember(key) then return false end
   local hasCoords = ValidSightCoords(mapId, x, y)
   local ok = Logic.ApplySighting(self:State(), cfg, key, ts, zone or "", U.NormalizeName(reporter or ""), self:Now())
   if not ok then return false end
@@ -365,6 +400,8 @@ function Wanted:OnEnable()
   targetFrame:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_TARGET_CHANGED" then
       Wanted:_OnTargetChangedForTest()
+    elseif event == "GUILD_ROSTER_UPDATE" then
+      Wanted:RefreshGuildMembers()
     end
   end)
 
@@ -378,7 +415,11 @@ function Wanted:OnEnable()
 
   GR:BindMessage(self, "GUILD_UPDATE", function()
     Wanted:ClearSightPins()
+    guildMembers = {}
+    Wanted:RefreshGuildMembers()
   end)
+  U.SafeRegisterEvent(targetFrame, "GUILD_ROSTER_UPDATE")
+  self:RefreshGuildMembers()
 
   if self._EnableSync then self:_EnableSync() end
   if self._EnablePanel then self:_EnablePanel() end
