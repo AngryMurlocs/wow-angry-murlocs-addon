@@ -224,6 +224,7 @@ local function OnRecord(sender, data)
   end
   local now = Wanted:Now()
   local killer = ResolveKillerKey(data.killer)
+  if Wanted:IsGuildMember(killer) then return end
   if data.kind == "E" then
     local hdr = {
       legacy = data.legacy,
@@ -264,6 +265,10 @@ end
 
 local function OnLiveKill(sender, data)
   local killer = ResolveKillerKey(data.killer)
+  if Wanted:IsGuildMember(killer) then
+    Wanted:Reject("guild_member", "WK " .. tostring(killer))
+    return
+  end
   local r = Logic.MergeOrigin(Wanted:State(), cfg, killer, data.origin, data, Wanted:Now(), {
     direct = true,
     via = sender,

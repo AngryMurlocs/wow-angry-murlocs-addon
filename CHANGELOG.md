@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Dying while mind-controlled, or to a guild or group member, no longer puts the killer on the Wanted list
+- Guild members are removed from the Wanted list and can no longer be added to it
 
 ## 0.13.2
 

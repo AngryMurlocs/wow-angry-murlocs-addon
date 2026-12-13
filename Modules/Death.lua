@@ -1224,13 +1224,10 @@ local function IsFriendlyKiller(killer)
       if v ~= nil and v ~= false then return true end
     end
   end
-  if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then
-    return false
-  end
-  local n = tonumber(GetNumGuildMembers()) or 0
-  for i = 1, n do
-    local name = GetGuildRosterInfo(i)
-    if type(name) == "string" and U.SameCharacter(name, killer) then return true end
+  local wanted = GR:GetModule("Wanted")
+  if wanted and wanted.RefreshGuildMembers then
+    wanted:RefreshGuildMembers()
+    return wanted:IsGuildMember(killer)
   end
   return false
 end

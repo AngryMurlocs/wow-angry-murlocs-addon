@@ -197,6 +197,18 @@ do
   check("prune reports origin loss", st.removedOrigins > 0)
 end
 
+-- Excluded killers (guild members) are dropped by Prune
+do
+  local s = NewState()
+  L.MergeOrigin(s, cfg, "Mate", "V", { n = 3, seq = 1, t = 1000 }, 1000, {})
+  L.MergeOrigin(s, cfg, "Foe", "V", { n = 1, seq = 1, t = 1000 }, 1000, {})
+  local st = L.Prune(s, cfg, 1000, function(name) return name == "Mate" end)
+  check("prune drops excluded killer", s.wanted.Mate == nil and s.wanted.Foe ~= nil)
+  check("prune counts excluded removals", st.removedExcluded == 1)
+  st = L.Prune(s, cfg, 1000)
+  check("prune without predicate keeps entries", s.wanted.Foe ~= nil and st.removedExcluded == 0)
+end
+
 -- No time expire
 do
   local s = NewState()

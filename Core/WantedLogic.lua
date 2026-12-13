@@ -471,12 +471,22 @@ function WantedLogic.MigrateEntryV2(entry)
 end
 
 --- Caps: origins per entry, entries, hidden markers. No time-expire.
-function WantedLogic.Prune(state, cfg, now)
+-- isExcluded(name) -> true drops the entry (guild members are never Wanted).
+function WantedLogic.Prune(state, cfg, now, isExcluded)
   cfg = WantedLogic.NormalizeConfig(cfg)
   now = tonumber(now) or 0
-  local stats = { removedEntries = 0, removedOrigins = 0, removedHidden = 0 }
+  local stats = { removedEntries = 0, removedOrigins = 0, removedHidden = 0, removedExcluded = 0 }
   if not state or type(state.wanted) ~= "table" then return stats end
   local wanted = state.wanted
+
+  if isExcluded then
+    for name in pairs(wanted) do
+      if isExcluded(name) then
+        wanted[name] = nil
+        stats.removedExcluded = stats.removedExcluded + 1
+      end
+    end
+  end
 
   for name, e in pairs(wanted) do
     local list = {}
