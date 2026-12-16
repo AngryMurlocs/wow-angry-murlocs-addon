@@ -1,6 +1,6 @@
 # AngryMurlocs Changelog
 
-## Unreleased
+## 1.0.0
 
 - The raid loot window is gone: no more loot master, roll calls, roll window or export string for murlocs.eu. Raids and loot are now organised through RaidSignup
 - Saved loot evenings are removed from your saved data
