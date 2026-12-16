@@ -4,6 +4,7 @@
 
 - The raid loot window is gone: no more loot master, roll calls, roll window or export string for murlocs.eu. Raids and loot are now organised through RaidSignup
 - Saved loot evenings are removed from your saved data
+- The empty Raids tab in the main window is gone
 
 ## 0.13.3
 
