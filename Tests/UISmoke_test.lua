@@ -67,7 +67,7 @@ alice.Wanted:RecordOwnDeath("Enemy-Realm", "Z")
 sim:Run(3)
 
 local ui = bob.GR:GetModule("UI")
-for _, tab in ipairs({ "general", "wanted", "prof", "raids", "opt", "general" }) do
+for _, tab in ipairs({ "general", "wanted", "prof", "opt", "general" }) do
   local ok, err = pcall(ui.ShowTab, ui, tab)
   check("tab " .. tab, ok, err)
 end

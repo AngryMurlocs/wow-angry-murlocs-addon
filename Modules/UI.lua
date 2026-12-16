@@ -8,7 +8,6 @@ local frame
 local generalPanel
 local profPanel
 local wantedPanel
-local raidsPanel
 local optPanel
 local adminPanel
 local adminEvents
@@ -104,7 +103,6 @@ local TAB_TITLES = {
   general = "TAB_GENERAL",
   prof = "TAB_PROF",
   wanted = "TAB_WANTED",
-  raids = "TAB_RAIDS",
   opt = "TAB_OPT",
   admin = "TAB_ADMIN",
 }
@@ -2441,17 +2439,6 @@ local function BuildAdminPanel(parent)
   hint:SetText(U.L("ADMIN_PLACEHOLDER"))
 end
 
-local function BuildRaidsPanel(parent)
-  local hint = parent:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
-  hint:SetPoint("TOPLEFT", 12, -16)
-  hint:SetPoint("TOPRIGHT", -12, -16)
-  hint:SetJustifyH("LEFT")
-  hint:SetJustifyV("TOP")
-  if hint.SetWordWrap then hint:SetWordWrap(true) end
-  hint:SetText(U.L("RAIDS_STUB"))
-  T.SetTextColor(hint, T.MUTED)
-end
-
 local function EnsureFrame()
   if frame then return frame end
 
@@ -2492,25 +2479,22 @@ local function EnsureFrame()
     tabBtns[id] = b
     return b
   end
-  -- Overview · Guild Workshop · Wanted · Raids · Settings (~640 wide)
+  -- Overview · Guild Workshop · Wanted · Settings (~640 wide)
   TabBtn("general", "TAB_GENERAL", 10, 88)
   TabBtn("prof", "TAB_PROF", 102, 128)
   TabBtn("wanted", "TAB_WANTED", 234, 78)
-  TabBtn("raids", "TAB_RAIDS", 316, 70)
-  TabBtn("opt", "TAB_OPT", 390, 110)
-  local adminBtn = TabBtn("admin", "TAB_ADMIN", 506, 70)
+  TabBtn("opt", "TAB_OPT", 316, 110)
+  local adminBtn = TabBtn("admin", "TAB_ADMIN", 432, 70)
   adminBtn:Hide()
 
   generalPanel = MakeContentPanel(frame)
   profPanel = MakeContentPanel(frame)
   wantedPanel = MakeContentPanel(frame)
-  raidsPanel = MakeContentPanel(frame)
   optPanel = MakeContentPanel(frame)
   adminPanel = MakeContentPanel(frame)
 
   BuildGeneralPanel(generalPanel)
   BuildProfPanel(profPanel)
-  BuildRaidsPanel(raidsPanel)
   BuildAdminPanel(adminPanel)
   if UI.AttachRecipePanel then
     UI:AttachRecipePanel(profPanel)
@@ -3041,7 +3025,7 @@ function UI:ShowTab(id)
   EnsureFrame()
   if id == "admin" and not CanShowAdminTab() then
     id = "general"
-  elseif id ~= "general" and id ~= "prof" and id ~= "wanted" and id ~= "raids"
+  elseif id ~= "general" and id ~= "prof" and id ~= "wanted"
       and id ~= "opt" and id ~= "admin" then
     id = "general"
   end
@@ -3069,9 +3053,6 @@ function UI:ShowTab(id)
   end
   if wantedPanel then
     if id == "wanted" then wantedPanel:Show() else wantedPanel:Hide() end
-  end
-  if raidsPanel then
-    if id == "raids" then raidsPanel:Show() else raidsPanel:Hide() end
   end
   if optPanel then
     if id == "opt" then optPanel:Show() else optPanel:Hide() end
