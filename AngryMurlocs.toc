@@ -25,8 +25,6 @@ Core\Comm.lua
 Core\WantedLogic.lua
 Core\WorkshopLogic.lua
 Core\WorkshopItemSearch.lua
-Core\LootLogic.lua
-Core\LootExport.lua
 Core\RecipeCategories.lua
 Core\RecipeListView.lua
 AngryMurlocs.lua
@@ -40,7 +38,6 @@ Modules\WantedSync.lua
 Modules\WantedPanel.lua
 Modules\LevelUp.lua
 Modules\NerglishEvents.lua
-Modules\LootMaster.lua
 Modules\WorkshopSync.lua
 Modules\WorkshopMailTrack.lua
 Modules\WorkshopGuildBankTrack.lua

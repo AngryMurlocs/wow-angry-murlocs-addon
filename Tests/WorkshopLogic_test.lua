@@ -219,7 +219,7 @@ do
   local soft = WL.ApplyAction(ws, {
     op = "raid_unpin", id = raid.id, softTrust = true,
   }, "Bob-Realm", rosterOff, 313)
-  check("raid-lead softTrust unpin", soft and not soft.raidPin)
+  check("softTrust unpin", soft and not soft.raidPin)
 end
 
 do

@@ -1,5 +1,12 @@
 # AngryMurlocs Changelog
 
+## Unreleased
+
+- The raid loot window is gone: no more loot master, roll calls, roll window or export string for murlocs.eu. Raids and loot are now organised through RaidSignup
+- Saved loot evenings are removed from your saved data
+- The empty Raids tab in the main window is gone
+- Only officers can mark workshop jobs as Raid; the raid lead no longer can
+
 ## 0.13.3
 
 - Dying while mind-controlled, or to a guild or group member, no longer puts the killer on the Wanted list

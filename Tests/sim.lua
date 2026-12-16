@@ -28,8 +28,6 @@ local FILES = {
   "Core/WantedLogic.lua",
   "Core/WorkshopLogic.lua",
   "Core/WorkshopItemSearch.lua",
-  "Core/LootLogic.lua",
-  "Core/LootExport.lua",
   "Core/RecipeCategories.lua",
   "Core/RecipeListView.lua",
 }

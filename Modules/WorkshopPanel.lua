@@ -1323,11 +1323,7 @@ end
 local function CanShowRaidControls()
   -- Optional Modules/WorkshopDevUnlock.lua (omitted from CurseForge zip).
   if GR.WorkshopDevUnlockLeaderPresets then return true end
-  if U.IsGuildOfficer and U.IsGuildOfficer() then return true end
-  if IsInRaid and IsInRaid() and UnitIsGroupLeader and UnitIsGroupLeader("player") then
-    return true
-  end
-  return false
+  return U.IsGuildOfficer and U.IsGuildOfficer() or false
 end
 
 local function PaintRowBg(tex, r, g, b, a)

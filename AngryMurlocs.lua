@@ -109,11 +109,6 @@ local defaults = {
   diag = {
     enabled = false,
   },
-  loot = {
-    minQuality = 3, -- rare and better from the loot window / own loot
-    useCountdown = false, -- false: roll stays open until the loot master ends it
-    countdown = 20, -- seconds when useCountdown is on (5-120)
-  },
   -- One-shot migration flags (nil = not yet run). Never re-overwrite user prefs after set.
   migrations = {
     pinSizeV18 = nil,
@@ -267,6 +262,15 @@ local function MigrateSchema(db)
   db.schema = SCHEMA
 end
 
+-- The raid loot window is gone (raids moved to RaidSignup): drop its settings
+-- and the saved loot evenings of every guild scope.
+local function DropLootData(db)
+  db.loot = nil
+  for _, scope in pairs(db.scopes or {}) do
+    if type(scope) == "table" then scope.loot = nil end
+  end
+end
+
 function GR:NewModule(name)
   local mod = { name = name, enabled = false }
   self._modules[name] = mod
@@ -367,6 +371,7 @@ frame:SetScript("OnEvent", function(_, event, ...)
     -- Discard per-user Auto-Wanted overrides (guild-fixed rules in WantedLogic)
     GR.db.autoWanted = {}
     MigrateSchema(GR.db)
+    DropLootData(GR.db)
     GR.Comm:Register()
   elseif event == "PLAYER_LOGIN" then
     GR:EnableModules()
@@ -457,13 +462,6 @@ SlashCmdList["ANGRYMURLOCS"] = function(msg)
     if ui and ui.RunGuildDataSync then
       ui:RunGuildDataSync()
     end
-    return
-  end
-
-  local lootArg = msg:match("^[Ll][Oo][Oo][Tt]%s*(.*)$")
-  if lootArg then
-    local loot = GR:GetModule("LootMaster")
-    if loot and loot.Slash then loot:Slash(lootArg) end
     return
   end
 

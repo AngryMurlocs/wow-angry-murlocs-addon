@@ -88,42 +88,11 @@ Vorbereitung: zwei Gildenmitglieder A/B, gleicher bekannter Wanted-Eintrag, Kart
 - [ ] `/am sync`, `/am diag show`, `/am diag off` funktionieren.
 - [ ] Admin-Tab: nur als Gildenlead/Offizier sichtbar; als Member fehlt der Button. Promote/Demote → Button erscheint/verschwindet (ggf. Roster kurz aktualisieren). Placeholder-Text im Tab.
 
-## Plündermeister / Beute (Unreleased — Client noch ungeprüft)
-
-Nur im Spiel prüfbar. Build, Instanz und Ergebnis notieren.
-
-- [ ] **Zugang zum Beutefenster:** Nur Raidleitung (bzw. bestimmter Plündermeister) im Raid öffnet `/am loot`. Alle anderen und jeder außerhalb des Raids bekommen „Das Loot-Fenster ist nur für Raidleitung und Plündermeister.“ Raider bekommen weiterhin das Würfelfenster.
-- [ ] Beuteart Plündermeister: Der Plündermeister des Spiels darf das Fenster auch öffnen und würfeln lassen.
-- [ ] Fenster offen, dann Raidleitung abgeben oder jemand anderen bestimmen: Fenster schließt sich mit derselben Zeile.
-- [ ] **Absender-Prüfung:** Ein Raider ohne Rolle kann kein Würfelfenster und keine Zuweisung bei anderen auslösen (z. B. `/run` mit gefälschter Nachricht): nichts passiert. Nach `/reload` des Plündermeisters kommen seine Würfel-Starts weiter bei allen an.
-- [ ] Im Kampf (Namen evtl. „secret“): Kommen Würfel-Starts noch an? Wenn nicht, ist das gewollt (ungeprüfte Absender werden verworfen); Ergebnis notieren.
-- [ ] **Mitschreiber:** Ein Gezeitenorakel, Orakel oder Gezeitenlord ist im Raid, aber nicht Raidleitung. `/am loot` öffnet sich, oben steht „du schreibst mit“. „Abend starten“ geht, Bosse und Gruppen-Loot-Gewinner landen in seiner Liste, „String erstellen“ geht. Würfeln starten und Zuweisen sind gesperrt. Ein Mitglied mit anderem Rang bekommt weiter „nur für Raidleitung, Plündermeister und Offiziere“.
-- [ ] **Gruppen-Loot ohne Addon:** Beuteart „Plündern als Gruppe“, Raidleitung öffnet die Leiche nicht, alle würfeln Bedarf/Gier. Jedes Item steht genau einmal in der Liste, mit Gewinner und Wurf (Status „Übergeben“). Gewinnt die Raidleitung selbst, bleibt es bei einem Eintrag. Öffnet die Raidleitung vorher die Leiche, bekommt dieser Eintrag den Gewinner, kein zweiter. Falls nichts erscheint: Gewinner-Zeile aus dem Chat kopieren und notieren.
-- [ ] **Plündermeister-Beute erlaubt?** In einer Raid-Instanz Beuteart auf Plündermeister stellen. Klappt das in Forever? Liefert `IsMasterLooter()` true, zeigt `GetMasterLootCandidate` die Raidmitglieder, und kommt das Item mit „Jetzt geben“ / Bestätigen per `GiveMasterLoot` beim Gewinner an (Liste zeigt „Übergeben“)? Wenn nicht: Ergebnis notieren, dann läuft alles über Handel.
-- [ ] **Chat „secret“ im Kampf?** In einer Instanz im Bosskampf `/roll` würfeln lassen. Erscheint der Wurf in der Liste, oder kommt „Würfe sind hier im Kampf nicht lesbar“? Wenn secret: im Raid ansagen, dass erst nach dem Kampf gewürfelt wird.
-- [ ] **Chat senden in Instanzen:** Raidwarnung (Würfeln starten) und Raidchat (Gewinner, Übergabe) kommen in der Instanz an, auch kurz nach einem Bosskill. Wenn nicht, erscheinen die Texte nur lokal im eigenen Chat.
-- [ ] **Würfeln ohne Countdown (Standard):** „Würfeln starten“ → Raidwarnung „… Der Plündermeister beendet das Würfeln.“ ohne Sekunden. Würfe kommen live in die Liste, auch nach Minuten. Der Knopf heißt jetzt „Würfeln beenden“; Klick → Raidchat „Würfeln für … ist beendet.“, danach Gewinner zum Bestätigen. Würfelfenster der Raider zeigt „Offen, bis der Plündermeister beendet“ und schließt sich beim Beenden.
-- [ ] **Mit Countdown:** Haken „Mit Countdown“, Sekunden im Feld ändern (z. B. 30, Enter). Raidwarnung nennt die Sekunden, Raidchat sagt „noch 10 Sekunden“ und „noch 5 Sekunden“ (je einmal), dann „ist beendet“. „Würfeln beenden“ beendet vorzeitig. Einstellung bleibt nach `/reload`. `/am loot countdown 45`, `… on`, `… off` stellen dasselbe ein; Werte außerhalb 5–120 werden begrenzt.
-- [ ] **Chat-Kommentar:** Ein Raider ohne Addon sieht im Raidchat jeden Schritt: Start, Countdown, Ende, Gleichstand und wer neu würfelt, Gewinner mit Wurf, manuelle Zuweisung, Entzaubern, Gildenbank, geänderter Gewinner („… geht jetzt an X statt an Y“), Übergabe. Kein Text pro einzelnem Wurf.
-- [ ] Würfelfenster bei Raidern mit Addon: Item, eigenes getragenes Item im Platz, „Würfeln“ würfelt 1–100 und schließt; das getragene Item steht beim Plündermeister neben dem Wurf.
-- [ ] Raider ohne Addon: `/roll` zählt; `/roll 50` (1–50) und zweiter Wurf zählen nicht; Gewinner in Reichweite → getragenes Item per Inspect.
-- [ ] Gleichstand: nur die Gleichen bekommen das Fenster erneut, Nachwürfe stehen in der Liste.
-- [ ] Würfe auf einem deutschen und einem englischen Client werden erkannt (`RANDOM_ROLL_RESULT`).
-- [ ] **Handelshelfer:** „Jetzt geben“ öffnet den Handel mit dem Gewinner und legt das Item in den ersten freien Platz. Der Handel wird nicht automatisch angenommen. Nach „Handel abgeschlossen“ steht der Eintrag auf „Übergeben“.
-- [ ] Gewinner öffnet selbst den Handel mit dem Plündermeister: alle ihm zugewiesenen Items (auch mehrere) liegen sofort im Handel, angenommen wird nicht automatisch.
-- [ ] „Jetzt geben“, Gewinner weiter als ca. 11 m weg: kein Handel, stattdessen Flüstern „Komm bitte zu mir …“ und eine Zeile im eigenen Chat. Erneuter Klick innerhalb von 30 s flüstert nicht nochmal.
-- [ ] Handel ohne Knopf: Item aus der Liste an den Gewinner → „Übergeben“; an jemand anderen → Zuweisung „trade“ an diese Person.
-- [ ] Handelszeit: Tooltip eines frisch erbeuteten Items zeigt in Forever vier Stunden? Die Zeit im Fenster („Noch etwa … Minuten handelbar“) passt zum Tooltip (deutscher und englischer Client). Warnung etwa 15 Minuten vor Ende.
-- [ ] Bosskill (`ENCOUNTER_END`) erscheint im Export als B-Zeile; Items danach tragen die Encounter-ID.
-- [ ] Raidleitung bestimmt über „Plündermeister…“ jemand anderen: alle Clients zeigen den neuen Namen; ein später beigetretener Raider erfährt ihn auch.
-- [ ] `/reload` mitten im Abend: Liste und Zustände bleiben; „String erstellen“ liefert denselben Inhalt. Der String lässt sich auf murlocs.eu einfügen.
-- [ ] Namen im String: Format der Charakternamen (mit Leerzeichen / Bindestrich, ohne Realm) passt zu den Namen auf murlocs.eu.
-
 ## 13. UI-Redesign — Sichtprüfung (nur Client; Lua-Smoke deckt Layout nicht ab)
 
 ### Übersicht (General)
 
-- [ ] Hauptreiter: Übersicht · Gildenwerkstatt · Wanted · Raids · Einstellungen; aktiv dunkelgrün+Gold, inaktiv dunkelrot+Gold.
+- [ ] Hauptreiter: Übersicht · Gildenwerkstatt · Wanted · Einstellungen; aktiv dunkelgrün+Gold, inaktiv dunkelrot+Gold.
 - [ ] Kopf: Gildenname links, Version rechts; darunter kurzer Wanted-Abgleich-Status.
 - [ ] **Gildenaufträge:** offene Raid- und Daueraufträge für alle sichtbar (auch ohne Zusage); Mengen-Jobs erscheinen hier nicht; „Zum Auftrag“ öffnet Detail mit Zurück zur Übersicht; Titel mit Badge [Raid]/[Dauerhaft]; Icon+Titel+Meta lesbar (nicht nur Button); Sektion nicht unnötig hoch.
 - [ ] **Für dich:** nur eigene offene Werkstatt-Zusagen; zwei Zusagen → beide „Zum Auftrag“ öffnen jeweils den richtigen Eintrag; geänderte Zusage nach Rückkehr sofort sichtbar; Titel mit Badge [Gegenstand]/[Verzauberung]/[Raid]/[Dauerhaft]; darunter Feed sichtbar.
@@ -131,7 +100,6 @@ Nur im Spiel prüfbar. Build, Instanz und Ergebnis notieren.
 - [ ] **Neues aus der Gilde:** bestehender Sitzungs-Feed (Level-Up / Sichtung / …); Leerzustand verständlich; keine Raid-Entwürfe.
 - [ ] Details/Hilfe erreichbar ohne Für-dich/Feed zu verdecken; Statuskarten + Position/Pins/Sync liegen unter Details.
 - [ ] Fensterbreite ~640; lange DE-Titel: Status und Aktionsbutton lesbar.
-- [ ] Raids-Reiter: Stub/Hinweis (kein Kalender bis Teil 2).
 - [ ] DE- und EN-Texte: nichts abgeschnitten/überlappend.
 
 ### Gildenwerkstatt — UI-Vorlagen (Teil 1)
@@ -329,13 +297,13 @@ Client-Build: `/dump GetBuildInfo()` → ________ · Locale: deDE
 Client-Build: `/dump GetBuildInfo()` → ________ · Locale: deDE
 
 - [ ] Brett leer: sichtbarer Leerzustand-Text. Mengenauftrag-Zeile zeigt Status/Kontext (frei / Item · Lieferweg).
-- [ ] **Vorlagen beim Erstellen:** Gegenstand + Verzauberung (alle); Raid + Dauerhaft nur Officer/Raid-Lead (Test-Flag kann freischalten). Gegenstand: kein Titel, Anzeige aus Items; **Raid:** Titel Pflicht, keine Art; Verzauberung: Dropdown Client-Sprache; **Dauerhaft:** Titel, keine Art, Beruf-Symbol (Erze/Kräuter/…) für Brett-Icon.
+- [ ] **Vorlagen beim Erstellen:** Gegenstand + Verzauberung (alle); Raid + Dauerhaft nur Officer (Test-Flag kann freischalten). Gegenstand: kein Titel, Anzeige aus Items; **Raid:** Titel Pflicht, keine Art; Verzauberung: Dropdown Client-Sprache; **Dauerhaft:** Titel, keine Art, Beruf-Symbol (Erze/Kräuter/…) für Brett-Icon.
 - [ ] **Beruf-Filter:** Tab **Offen** zeigt fremde Mengen-/Enchant-Jobs nur bei passendem Beruf; eigene + Zusagen immer; Tab **Alle** zeigt alle offenen; Termine/Dauerhaft ohne Item für alle; **Raid** immer sichtbar und oben angepinnt. Item-/Enchant-Picker nur gildenherstellbare Outputs. Brett-Zeilen mit Badge [Raid]/[Gegenstand]/[Verzauberung]/[Dauerhaft].
 - [ ] Raid/Gegenstand mit **≥2 Items**: Brett zeigt Item-Icons nebeneinander; bei ≥2 Berufen ohne Multi-Item weiter Berufssymbole; ab 4 Icons kleiner.
 - [ ] Raid-Vorlage pinnt den Auftrag; Mitglied ohne Recht sieht nur Gegenstand.
 - [ ] Spaltenköpfe **Gegenstand** und **Menge** über den Item-Zeilen erkennbar und bündig.
 - [ ] Officer: Checkbox **Raid-Eintrag** beim Veröffentlichen; Brett-Abschnitt **Raid** oben, darunter **Anfragen**.
-- [ ] Officer oder Raid-Lead: Detail-Button **Raid** / **Raid lösen** auch bei fremden Einträgen.
+- [ ] Officer: Detail-Button **Raid** / **Raid lösen** auch bei fremden Einträgen.
 - [ ] **Ersteller:** Detail **Löschen** entfernt den offenen Eintrag (nicht nur Schließen); Peer sieht ihn weg.
 - [ ] **Mitwirkende:** Detail **Zusage zurücknehmen** ohne Lieferung → Zusage weg; nach Teillieferung → Hinweis, Zusage bleibt mindestens Reserved.
 - [ ] **Gegenstand hinzufügen:** zweite Zeile; Publish speichert beide; Detail listet beide.
