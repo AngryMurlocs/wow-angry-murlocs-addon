@@ -168,20 +168,14 @@ function Sync:SetRaidPin(entryId, pinned)
   if not self:Allowed() then return nil, "privacy" end
   local actor = PlayerKey()
   local roster = RosterSnapshot()
-  local soft = false
   local okOff = WL.IsOfficer(roster, actor)
   if not okOff and not (U.IsGuildOfficer and U.IsGuildOfficer()) then
-    if IsInRaid and IsInRaid() and UnitIsGroupLeader and UnitIsGroupLeader("player") then
-      soft = true
-    else
-      return nil, "not_officer"
-    end
+    return nil, "not_officer"
   end
   local op = pinned and "raid_pin" or "raid_unpin"
   local e, err = WL.ApplyAction(ws, {
     op = op,
     id = entryId,
-    softTrust = soft or nil,
   }, actor, roster, Wall())
   if not e then return nil, err end
   TrySend(EncodeRaidPin(entryId, e.revision, pinned))

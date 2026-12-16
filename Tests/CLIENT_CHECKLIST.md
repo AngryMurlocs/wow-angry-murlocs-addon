@@ -92,7 +92,7 @@ Vorbereitung: zwei Gildenmitglieder A/B, gleicher bekannter Wanted-Eintrag, Kart
 
 ### Übersicht (General)
 
-- [ ] Hauptreiter: Übersicht · Gildenwerkstatt · Wanted · Raids · Einstellungen; aktiv dunkelgrün+Gold, inaktiv dunkelrot+Gold.
+- [ ] Hauptreiter: Übersicht · Gildenwerkstatt · Wanted · Einstellungen; aktiv dunkelgrün+Gold, inaktiv dunkelrot+Gold.
 - [ ] Kopf: Gildenname links, Version rechts; darunter kurzer Wanted-Abgleich-Status.
 - [ ] **Gildenaufträge:** offene Raid- und Daueraufträge für alle sichtbar (auch ohne Zusage); Mengen-Jobs erscheinen hier nicht; „Zum Auftrag“ öffnet Detail mit Zurück zur Übersicht; Titel mit Badge [Raid]/[Dauerhaft]; Icon+Titel+Meta lesbar (nicht nur Button); Sektion nicht unnötig hoch.
 - [ ] **Für dich:** nur eigene offene Werkstatt-Zusagen; zwei Zusagen → beide „Zum Auftrag“ öffnen jeweils den richtigen Eintrag; geänderte Zusage nach Rückkehr sofort sichtbar; Titel mit Badge [Gegenstand]/[Verzauberung]/[Raid]/[Dauerhaft]; darunter Feed sichtbar.
@@ -100,7 +100,6 @@ Vorbereitung: zwei Gildenmitglieder A/B, gleicher bekannter Wanted-Eintrag, Kart
 - [ ] **Neues aus der Gilde:** bestehender Sitzungs-Feed (Level-Up / Sichtung / …); Leerzustand verständlich; keine Raid-Entwürfe.
 - [ ] Details/Hilfe erreichbar ohne Für-dich/Feed zu verdecken; Statuskarten + Position/Pins/Sync liegen unter Details.
 - [ ] Fensterbreite ~640; lange DE-Titel: Status und Aktionsbutton lesbar.
-- [ ] Raids-Reiter: Stub/Hinweis (kein Kalender bis Teil 2).
 - [ ] DE- und EN-Texte: nichts abgeschnitten/überlappend.
 
 ### Gildenwerkstatt — UI-Vorlagen (Teil 1)
@@ -298,13 +297,13 @@ Client-Build: `/dump GetBuildInfo()` → ________ · Locale: deDE
 Client-Build: `/dump GetBuildInfo()` → ________ · Locale: deDE
 
 - [ ] Brett leer: sichtbarer Leerzustand-Text. Mengenauftrag-Zeile zeigt Status/Kontext (frei / Item · Lieferweg).
-- [ ] **Vorlagen beim Erstellen:** Gegenstand + Verzauberung (alle); Raid + Dauerhaft nur Officer/Raid-Lead (Test-Flag kann freischalten). Gegenstand: kein Titel, Anzeige aus Items; **Raid:** Titel Pflicht, keine Art; Verzauberung: Dropdown Client-Sprache; **Dauerhaft:** Titel, keine Art, Beruf-Symbol (Erze/Kräuter/…) für Brett-Icon.
+- [ ] **Vorlagen beim Erstellen:** Gegenstand + Verzauberung (alle); Raid + Dauerhaft nur Officer (Test-Flag kann freischalten). Gegenstand: kein Titel, Anzeige aus Items; **Raid:** Titel Pflicht, keine Art; Verzauberung: Dropdown Client-Sprache; **Dauerhaft:** Titel, keine Art, Beruf-Symbol (Erze/Kräuter/…) für Brett-Icon.
 - [ ] **Beruf-Filter:** Tab **Offen** zeigt fremde Mengen-/Enchant-Jobs nur bei passendem Beruf; eigene + Zusagen immer; Tab **Alle** zeigt alle offenen; Termine/Dauerhaft ohne Item für alle; **Raid** immer sichtbar und oben angepinnt. Item-/Enchant-Picker nur gildenherstellbare Outputs. Brett-Zeilen mit Badge [Raid]/[Gegenstand]/[Verzauberung]/[Dauerhaft].
 - [ ] Raid/Gegenstand mit **≥2 Items**: Brett zeigt Item-Icons nebeneinander; bei ≥2 Berufen ohne Multi-Item weiter Berufssymbole; ab 4 Icons kleiner.
 - [ ] Raid-Vorlage pinnt den Auftrag; Mitglied ohne Recht sieht nur Gegenstand.
 - [ ] Spaltenköpfe **Gegenstand** und **Menge** über den Item-Zeilen erkennbar und bündig.
 - [ ] Officer: Checkbox **Raid-Eintrag** beim Veröffentlichen; Brett-Abschnitt **Raid** oben, darunter **Anfragen**.
-- [ ] Officer oder Raid-Lead: Detail-Button **Raid** / **Raid lösen** auch bei fremden Einträgen.
+- [ ] Officer: Detail-Button **Raid** / **Raid lösen** auch bei fremden Einträgen.
 - [ ] **Ersteller:** Detail **Löschen** entfernt den offenen Eintrag (nicht nur Schließen); Peer sieht ihn weg.
 - [ ] **Mitwirkende:** Detail **Zusage zurücknehmen** ohne Lieferung → Zusage weg; nach Teillieferung → Hinweis, Zusage bleibt mindestens Reserved.
 - [ ] **Gegenstand hinzufügen:** zweite Zeile; Publish speichert beide; Detail listet beide.

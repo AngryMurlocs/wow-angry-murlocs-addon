@@ -600,7 +600,7 @@ local function SetRaidPin(entry, actor, now, on)
   end
 end
 
---- Officer always; unknown_rank deferred unless softTrust (raid-lead / wire).
+--- Officer always; unknown_rank deferred unless softTrust (wire).
 function WL.CanRaidPin(roster, actor, softTrust)
   local ok, why = WL.IsOfficer(roster, actor)
   if ok then return true, nil end
