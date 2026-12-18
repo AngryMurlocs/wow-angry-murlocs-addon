@@ -30,6 +30,10 @@ local drainTicker
 local queue = GR.SendQueue.New()
 -- Session-only: guild peer version nag (no SavedVariables).
 local versionAnnounceSent = false
+-- Bumped on every guild leave / guild switch (OnGuildLeft). Pending work stamped
+-- with an older epoch belongs to a membership that no longer exists, even when
+-- the player rejoined the same club id.
+local guildEpoch = 0
 local versionNagPrinted = false
 local bestPeerVersion = nil
 -- Logical sends awaiting all-fragment success: operationId -> { left, onAck, sent }
@@ -872,7 +876,12 @@ function Comm:OnAddonMessage(prefix, message, channel, sender)
 end
 
 -- Drop all outbound traffic and peer state when the player leaves a guild.
+function Comm:GuildEpoch()
+  return guildEpoch
+end
+
 function Comm:OnGuildLeft()
+  guildEpoch = guildEpoch + 1
   local n = queue:Purge(function() return true end)
   if n > 0 then Reject("guild_left", "queue x" .. n) end
   for opId in pairs(pendingOps) do
