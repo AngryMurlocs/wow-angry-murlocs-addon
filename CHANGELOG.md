@@ -1,6 +1,6 @@
 # AngryMurlocs Changelog
 
-## Unreleased
+## 1.0.1
 
 - The minimap button shows how many new guild workshop jobs you have not opened yet
 - Workshop deliveries credit the correct item when a job asks for more than one
