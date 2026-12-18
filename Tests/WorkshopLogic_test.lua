@@ -208,18 +208,22 @@ do
     op = "publish", kind = "help", title = "fake raid",
     raidPin = true,
   }, "Bob-Realm", rosterOff, 302)
-  check("non-officer new publish still pins", autoPin and autoPin.raidPin == true)
+  check("non-officer new publish does not pin", autoPin and not autoPin.raidPin)
   local list = WL.List(ws, "all", "Alice-Realm", 310)
-  check("raid pins sort before normal", list[1] and list[1].raidPin and list[2] and list[2].raidPin)
-  check("normal after raid pins", list[3] and list[3].id == normal.id)
+  check("raid pin sorts before normal", list[1] and list[1].raidPin == true)
+  check("unpinned after raid pin", list[2] and not list[2].raidPin)
   local _, perr = WL.ApplyAction(ws, { op = "raid_pin", id = normal.id }, "Bob-Realm", rosterOff, 311)
   check("non-officer cannot pin", perr == "not_officer", perr)
   local pinned = WL.ApplyAction(ws, { op = "raid_pin", id = normal.id }, "Alice-Realm", rosterOff, 312)
   check("officer pins other entry", pinned and pinned.raidPin == true)
-  local soft = WL.ApplyAction(ws, {
+  local soft, serr = WL.ApplyAction(ws, {
     op = "raid_unpin", id = raid.id, softTrust = true,
   }, "Bob-Realm", rosterOff, 313)
-  check("softTrust unpin", soft and not soft.raidPin)
+  check("softTrust does not grant unpin", soft == nil and serr == "not_officer", serr)
+  local officerUnpin = WL.ApplyAction(ws, {
+    op = "raid_unpin", id = raid.id,
+  }, "Alice-Realm", rosterOff, 314)
+  check("officer can unpin", officerUnpin and not officerUnpin.raidPin)
 end
 
 do
@@ -287,11 +291,13 @@ do
     op = "publish", kind = "help", title = "Herb run",
     profKey = "herb",
   }, "Alice-Realm", nil, 601)
+  local rosterLead = { { name = "Alice-Realm", rankIndex = 0, officerCapable = true } }
   local raid = WL.ApplyAction(ws, {
     op = "publish", kind = "help", title = "MC mats",
     targetQty = 20, itemId = 17010, deliveryMethod = "mail",
-    raidPin = true, softTrust = true,
-  }, "Alice-Realm", nil, 602)
+    raidPin = true,
+  }, "Alice-Realm", rosterLead, 602)
+  check("overview raid publish pinned", raid and raid.raidPin == true)
   local guild = WL.ListOverviewGuild(ws)
   check("ListOverviewGuild has 2", #guild == 2, #guild)
   local ids = {}

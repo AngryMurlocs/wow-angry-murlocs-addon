@@ -2455,12 +2455,30 @@ function UI.AttachWorkshopBoard(parent)
     end
     if isCreator then
       for _, d in pairs(ws.deliveries or {}) do
-        if type(d) == "table" and d.entryId == selectedId and d.method == "manual"
-          and (tonumber(d.creditedQty) or 0) < (tonumber(d.shippedQty) or 0) then
+        if type(d) == "table" and d.entryId == selectedId
+          and (d.method == "manual" or d.method == "mail" or d.method == "guildbank" or d.needsItem)
+          and (tonumber(d.creditedQty) or 0) < math.max(tonumber(d.shippedQty) or 0, tonumber(d.receivedQty) or 0) then
           local did = d.id
-          local qty = tonumber(d.shippedQty) or 0
-          push(U.L("WORKSHOP_WAITING_CONFIRM"), function()
-            if Sync and Sync.CreditDelivery then Sync:CreditDelivery(did, qty) end
+          local qty = math.max(0, math.max(tonumber(d.shippedQty) or 0, tonumber(d.receivedQty) or 0) - (tonumber(d.creditedQty) or 0))
+          local helper = tostring(d.memberKey or "?")
+          local itemId = tonumber(d.itemId)
+          local itemName = itemId and (GetItemInfo and select(1, GetItemInfo(itemId))) or nil
+          if not itemName and itemId then
+            itemName = string.format(U.L("WORKSHOP_ITEM_ID"), itemId)
+          elseif not itemName then
+            itemName = U.L("WORKSHOP_ITEM_UNKNOWN")
+          end
+          local label = string.format(U.L("WORKSHOP_CONFIRM_DELIVERY"), helper, qty, itemName)
+          local bindItem = itemId
+          push(label, function()
+            local live = Sync and Sync:GetBag()
+            local cur = live and live.deliveries and live.deliveries[did]
+            if not cur then return end
+            local left = math.max(0, math.max(tonumber(cur.shippedQty) or 0, tonumber(cur.receivedQty) or 0) - (tonumber(cur.creditedQty) or 0))
+            if left < 1 then return end
+            if Sync.CreditDelivery then
+              Sync:CreditDelivery(did, left, bindItem or cur.itemId)
+            end
             UI.RefreshWorkshopDetail()
           end)
         end
@@ -3069,11 +3087,20 @@ function UI.AttachWorkshopBoard(parent)
       return
     end
     if Sync then
-      local e = Sync:Publish(fields)
-      if e then
+      local e, perr = Sync:Publish(fields)
+      if e and perr == "not_sent" then
+        if UI.Print then UI:Print(U.L("WORKSHOP_NOT_SENT")) end
         C.profKey, C.recipeId = nil, nil
         C.frame:Hide()
         ShowDetail(e.id)
+      elseif e then
+        C.profKey, C.recipeId = nil, nil
+        C.frame:Hide()
+        ShowDetail(e.id)
+      elseif perr == "full" then
+        if UI.Print then UI:Print(U.L("WORKSHOP_BOARD_FULL")) end
+      elseif perr and UI.Print then
+        UI:Print(tostring(perr))
       end
     end
   end)

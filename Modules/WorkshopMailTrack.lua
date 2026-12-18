@@ -57,7 +57,9 @@ function Mail:PrepareDraft(entryId, itemId, qty, recipient)
   if not e then return nil, "missing" end
   qty = math.floor(tonumber(qty) or 0)
   if qty < 1 then return nil, "bad_qty" end
-  local open = WL.OpenToDeliver(ws, entryId, U.PlayerName and U.PlayerName() or "")
+  local resolvedItem = WL.ResolveDeliveryItemId(e, itemId)
+  if WL.IsMultiItem(e) and not resolvedItem then return nil, "need_item" end
+  local open = WL.OpenToDeliver(ws, entryId, U.PlayerName and U.PlayerName() or "", resolvedItem)
   if qty > open then return nil, "over_open" end
   local seq = math.floor(tonumber(ws.nextSeq) or 1)
   ws.nextSeq = seq + 1
@@ -77,10 +79,11 @@ function Mail:PrepareDraft(entryId, itemId, qty, recipient)
     deliveryId = deliveryId,
     orderCode = WL.OrderCode(deliveryId),
     recipient = to,
-    itemId = tonumber(itemId) or tonumber(e.itemId),
+    itemId = resolvedItem or tonumber(itemId) or tonumber(e.itemId),
     qty = qty,
     attemptToken = string.format("%s~%d", deliveryId, now),
     inFlight = false,
+    awaitingConfirm = false,
   }
   return pendingDraft, nil
 end
@@ -105,22 +108,46 @@ local function DraftMatchesSuccess(p, info)
 end
 
 --- Commit Ship once for matching successful send.
+-- Bare MAIL_SEND_SUCCESS (info=nil) does NOT auto-ship: require matched details
+-- or an explicit ConfirmSend() from the player.
 function Mail:OnSendSuccess(info)
   local p = pendingDraft
   if not p then return end
-  -- Without detail info (game event only), trust inFlight draft + order code in subject if provided.
-  if info and not DraftMatchesSuccess(p, info) then
-    -- Foreign / mismatched mail: keep draft if not yet consumed; do not Ship.
+  if info == nil then
+    -- Game event alone is not proof; wait for ConfirmSend or detailed info.
+    p.awaitingConfirm = true
+    GR:SendMessage("WORKSHOP_CHANGED")
     return
   end
+  if not DraftMatchesSuccess(p, info) then
+    -- Foreign / mismatched mail: keep draft; do not Ship.
+    return
+  end
+  return Mail:CommitDraftShip()
+end
+
+function Mail:ConfirmSend(info)
+  local p = pendingDraft
+  if not p then return nil, "no_draft" end
+  if info and not DraftMatchesSuccess(p, info) then
+    return nil, "mismatch"
+  end
+  return Mail:CommitDraftShip()
+end
+
+function Mail:CommitDraftShip()
+  local p = pendingDraft
+  if not p then return nil, "no_draft" end
   pendingDraft = nil
   local s = Sync()
-  if not s or not s.Ship then return end
-  s:Ship(p.entryId, p.qty, {
+  if not s or not s.Ship then return nil, "no_sync" end
+  local d, err = s:Ship(p.entryId, p.qty, {
     deliveryId = p.deliveryId,
     method = "mail",
+    itemId = p.itemId,
   })
   GR:SendMessage("WORKSHOP_CHANGED")
+  return d, err
 end
 
 function Mail:OnSendFailed()
