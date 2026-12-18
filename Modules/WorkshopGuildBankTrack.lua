@@ -41,6 +41,7 @@ function Bank:ProcessDeposit(deposit, preferredEntryId)
   if not e then return nil, err end
   -- evidenceKey dedupe across local delivery ids
   local ws = s:GetBag()
+  local itemId = tonumber(deposit.itemId) or (match and tonumber(match.itemId))
   local existing = WL.FindDeliveryByEvidenceKey(ws, match.evidenceKey)
   if existing then
     return s:NoteReceipt({
@@ -51,6 +52,7 @@ function Bank:ProcessDeposit(deposit, preferredEntryId)
       memberKey = match.depositor,
       shippedQty = math.max(tonumber(existing.shippedQty) or 0, match.qty),
       method = "guildbank",
+      itemId = itemId or existing.itemId,
     })
   end
   -- Always attribute ship to depositor (observer A must not take B's credit).
@@ -60,6 +62,7 @@ function Bank:ProcessDeposit(deposit, preferredEntryId)
     shippedQty = match.qty,
     evidenceKey = match.evidenceKey,
     method = "guildbank",
+    itemId = itemId,
   }, match.depositor, nil, (U.WallTime and U.WallTime()) or 0)
   if not d then return nil, lerr end
   return s:NoteReceipt({
@@ -70,7 +73,17 @@ function Bank:ProcessDeposit(deposit, preferredEntryId)
     memberKey = match.depositor,
     shippedQty = match.qty,
     method = "guildbank",
+    itemId = itemId or d.itemId,
   })
+end
+
+--- Creator manual confirm for a bank deposit without a prior ship notice.
+function Bank:ConfirmDeposit(fields)
+  local s = Sync()
+  if not s or not s.ConfirmInbound then return nil, "no_sync" end
+  fields = fields or {}
+  fields.method = fields.method or "guildbank"
+  return s:ConfirmInbound(fields)
 end
 
 function Bank:OnEnable()

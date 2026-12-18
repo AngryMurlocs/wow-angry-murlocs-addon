@@ -589,6 +589,184 @@ do
   check("split: second reload level 2", LevelAny(alice, "Rok") == 2)
 end
 
+-- Completeness counting: every logical record counts once per request/page/responder.
+-- Header (E) and origin (O) are different records; a repeated header never makes up
+-- for an origin that got lost; incomplete pages never set lastOkAt or move the cursor.
+do
+  local ALICE = "Alice-Realm"
+  local function Feed(c, msg, from)
+    c.GR.Comm:OnAddonMessage("GildenRadar", msg, "GUILD", from or ALICE)
+  end
+  local function Origin(P, reqId, killer, origin, wall, zone)
+    return P.EncodeWSOrigin(reqId, killer, origin, 1, 1, wall, zone or "Elwynn")
+  end
+  local function Header(P, reqId, killer, wall)
+    return P.EncodeWSEntry(reqId, killer, 3, wall - 10, "Elwynn", ALICE)
+  end
+  local function Untouched(c, before, label)
+    check(label .. ": lastOkAt unset", (c.Wanted:GetLastSyncOkAt() or 0) == (before or 0),
+      c.Wanted:GetLastSyncOkAt())
+    local store = c.Wanted:Scope().sync
+    check(label .. ": cursor not advanced", store.cursor == nil)
+  end
+  local function Incomplete(c, label)
+    check(label .. ": incomplete", SyncState(c):find("incomplete") ~= nil, SyncState(c))
+  end
+  local function LastReqId(sim, name)
+    for i = #sim.bus, 1, -1 do
+      local m = sim.bus[i]
+      if m.from == name and m.msg:sub(1, 3) == "SR|" then
+        local d = sim.clients[1].GR.Protocol.DecodeSR(m.msg:sub(4))
+        if d then return d.reqId end
+      end
+    end
+  end
+
+  -- Lost origin: header + one origin announced (2 records), only the header arrives.
+  do
+    local sim = Sim.New(80)
+    local carol = sim:AddClient("Carol")
+    local reqId, P = WaitReqId(sim, carol)
+    local wall = sim:Wall()
+    Feed(carol, P.EncodeWSH("Carol", reqId, 2))
+    Feed(carol, Header(P, reqId, "Foe-Realm", wall))
+    Feed(carol, P.EncodeWSE("Carol", reqId, 2, false, 0, ""))
+    sim:Run(2)
+    Incomplete(carol, "lost origin")
+    Untouched(carol, 0, "lost origin")
+  end
+
+  -- Lost origin + the header delivered twice must not add up to the missing record.
+  do
+    local sim = Sim.New(81)
+    local carol = sim:AddClient("Carol")
+    local reqId, P = WaitReqId(sim, carol)
+    local wall = sim:Wall()
+    local hdr = Header(P, reqId, "Foe-Realm", wall)
+    Feed(carol, P.EncodeWSH("Carol", reqId, 2))
+    Feed(carol, hdr)
+    Feed(carol, hdr)
+    Feed(carol, P.EncodeWSE("Carol", reqId, 2, false, 0, ""))
+    sim:Run(2)
+    Incomplete(carol, "lost origin + duplicate header")
+    Untouched(carol, 0, "lost origin + duplicate header")
+    check("lost origin + duplicate header: status shows 1 of 2",
+      SyncState(carol):find("1") ~= nil and SyncState(carol):find("2") ~= nil, SyncState(carol))
+  end
+
+  -- A duplicated origin is one record too.
+  do
+    local sim = Sim.New(82)
+    local carol = sim:AddClient("Carol")
+    local reqId, P = WaitReqId(sim, carol)
+    local wall = sim:Wall()
+    local rec = Origin(P, reqId, "Foe-Realm", "Alice", wall)
+    Feed(carol, P.EncodeWSH("Carol", reqId, 2))
+    Feed(carol, rec)
+    Feed(carol, rec)
+    Feed(carol, P.EncodeWSE("Carol", reqId, 2, false, 0, ""))
+    sim:Run(2)
+    Incomplete(carol, "duplicate origin")
+    Untouched(carol, 0, "duplicate origin")
+  end
+
+  -- Header + origin both present (and repeated) is complete.
+  do
+    local sim = Sim.New(83)
+    local carol = sim:AddClient("Carol")
+    local reqId, P = WaitReqId(sim, carol)
+    local wall = sim:Wall()
+    local hdr = Header(P, reqId, "Foe-Realm", wall)
+    Feed(carol, P.EncodeWSH("Carol", reqId, 2))
+    Feed(carol, hdr)
+    Feed(carol, Origin(P, reqId, "Foe-Realm", "Alice", wall))
+    Feed(carol, hdr)
+    Feed(carol, P.EncodeWSE("Carol", reqId, 2, false, 0, ""))
+    sim:Run(2)
+    check("header + origin: complete", SyncState(carol):find("complete") ~= nil, SyncState(carol))
+    check("header + origin: lastOkAt set", (carol.Wanted:GetLastSyncOkAt() or 0) > 0)
+  end
+
+  -- Content that fails validation is not a received record.
+  do
+    local sim = Sim.New(84)
+    local carol = sim:AddClient("Carol")
+    local reqId, P = WaitReqId(sim, carol)
+    local wall = sim:Wall()
+    Feed(carol, P.EncodeWSH("Carol", reqId, 2))
+    Feed(carol, Origin(P, reqId, "Foe-Realm", "Alice", wall))
+    Feed(carol, Origin(P, reqId, "Other-Realm", "Bob", wall + 86400 * 30)) -- far future
+    Feed(carol, P.EncodeWSE("Carol", reqId, 2, false, 0, ""))
+    sim:Run(2)
+    Incomplete(carol, "invalid content")
+    Untouched(carol, 0, "invalid content")
+    check("invalid content: rejected record not stored", Sim.Level(carol, "Other-Realm") == 0)
+  end
+
+  -- Page change: nothing counted on page 1 carries into page 2; late page-1 data is ignored.
+  do
+    local sim = Sim.New(85)
+    local carol = sim:AddClient("Carol")
+    local reqId1, P = WaitReqId(sim, carol)
+    local wall = sim:Wall()
+    Feed(carol, P.EncodeWSH("Carol", reqId1, 2))
+    Feed(carol, Origin(P, reqId1, "Foe-Realm", "Alice", wall))
+    Feed(carol, Origin(P, reqId1, "Other-Realm", "Bob", wall))
+    Feed(carol, P.EncodeWSE("Carol", reqId1, 2, true, wall, "Other-Realm"))
+    sim:Run(2)
+    local reqId2 = LastReqId(sim, "Carol")
+    check("page change: next page requested", reqId2 ~= nil and reqId2 ~= reqId1, tostring(reqId2))
+    check("page change: waiting for page 2", carol.Wanted:IsSyncBusy(), SyncState(carol))
+
+    -- Late page-1 records and end marker must not touch page 2.
+    Feed(carol, Origin(P, reqId1, "Late-Realm", "Alice", wall))
+    Feed(carol, P.EncodeWSE("Carol", reqId1, 3, false, 0, ""))
+    sim:Run(1)
+    check("page change: late page-1 end does not finish the sync", carol.Wanted:IsSyncBusy())
+    Untouched(carol, 0, "page change late data")
+
+    -- Page 2: header lost, end marker announces 2 records, none arrived.
+    Feed(carol, P.EncodeWSE("Carol", reqId2, 2, false, 0, ""))
+    sim:Run(1)
+    Incomplete(carol, "page change: page 2 empty")
+    Untouched(carol, 0, "page change: page 2 empty")
+  end
+
+  -- Responder change: records of the first responder do not count for the new one.
+  do
+    local sim = Sim.New(86)
+    local carol = sim:AddClient("Carol")
+    local reqId, P = WaitReqId(sim, carol)
+    local wall = sim:Wall()
+    local BOB = "Bob-Realm"
+    Feed(carol, P.EncodeWSH("Carol", reqId, 2), BOB)
+    Feed(carol, Origin(P, reqId, "Foe-Realm", "Bob", wall), BOB)
+    Feed(carol, Origin(P, reqId, "Other-Realm", "Bob", wall), BOB)
+    -- Alice sorts before Bob and takes over, but sends only one record.
+    Feed(carol, P.EncodeWSH("Carol", reqId, 2), ALICE)
+    Feed(carol, Origin(P, reqId, "Third-Realm", "Alice", wall), ALICE)
+    Feed(carol, P.EncodeWSE("Carol", reqId, 2, false, 0, ""), ALICE)
+    sim:Run(2)
+    Incomplete(carol, "responder change")
+    Untouched(carol, 0, "responder change")
+  end
+
+  -- A WSE from a responder that is not the active one is ignored.
+  do
+    local sim = Sim.New(87)
+    local carol = sim:AddClient("Carol")
+    local reqId, P = WaitReqId(sim, carol)
+    local wall = sim:Wall()
+    Feed(carol, P.EncodeWSH("Carol", reqId, 1), ALICE)
+    Feed(carol, Origin(P, reqId, "Foe-Realm", "Alice", wall), ALICE)
+    Feed(carol, P.EncodeWSE("Carol", reqId, 1, false, 0, ""), "Bob-Realm")
+    check("other responder's end ignored", carol.Wanted:IsSyncBusy())
+    Feed(carol, P.EncodeWSE("Carol", reqId, 1, false, 0, ""), ALICE)
+    sim:Run(1)
+    check("active responder's end completes", SyncState(carol):find("complete") ~= nil, SyncState(carol))
+  end
+end
+
 print(string.format("\n%d failures", fails))
 if fails > 0 then
   error(fails .. " test failures")

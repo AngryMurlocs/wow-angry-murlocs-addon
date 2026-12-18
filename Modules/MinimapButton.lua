@@ -5,6 +5,7 @@ local MinimapButton = GR:NewModule("MinimapButton")
 
 local minimapBtn
 local pendingMinimapUpdate = false
+local pendingUnreadUpdate = false
 
 local function MinimapCfg()
   GR.db = GR.db or {}
@@ -23,6 +24,57 @@ local function StopMinimapDrag()
   if minimapBtn.StopMovingOrSizing then
     minimapBtn:StopMovingOrSizing()
   end
+end
+
+local function WorkshopAllowed()
+  return GR.Comm and GR.Comm.Allowed and GR.Comm:Allowed("workshop")
+end
+
+local function UnreadFontSize(n)
+  if n >= 100 then return 9 end
+  if n >= 10 then return 11 end
+  return 13
+end
+
+local function UpdateUnreadBadge()
+  if not minimapBtn or not minimapBtn.unreadFS then return end
+  if InCombatLockdown and InCombatLockdown() then
+    pendingUnreadUpdate = true
+    return
+  end
+  pendingUnreadUpdate = false
+  local fs = minimapBtn.unreadFS
+  if not WorkshopAllowed() then
+    fs:SetText("")
+    fs:Hide()
+    return
+  end
+  local scope = U.GetScopeDB and U.GetScopeDB()
+  local ws = scope and scope.workshop
+  local WL = GR.WorkshopLogic
+  if not ws or not WL or not WL.CountUnreadWorkshop then
+    fs:SetText("")
+    fs:Hide()
+    return
+  end
+  local me = U.NormalizeName and U.NormalizeName(U.PlayerName and U.PlayerName() or "") or ""
+  local n = WL.CountUnreadWorkshop(ws, me)
+  if n < 1 then
+    fs:SetText("")
+    fs:Hide()
+    return
+  end
+  local size = UnreadFontSize(n)
+  local font = fs:GetFont()
+  if font then
+    fs:SetFont(font, size, "OUTLINE")
+  end
+  fs:SetText(tostring(n))
+  fs:Show()
+end
+
+function MinimapButton:RefreshUnread()
+  UpdateUnreadBadge()
 end
 
 local function UpdateMinimapButton()
@@ -44,6 +96,7 @@ local function UpdateMinimapButton()
   local r = MinimapRadius()
   minimapBtn:ClearAllPoints()
   minimapBtn:SetPoint("CENTER", Minimap, "CENTER", math.cos(rad) * r, math.sin(rad) * r)
+  UpdateUnreadBadge()
 end
 
 function MinimapButton:ApplySettings()
@@ -85,6 +138,19 @@ local function EnsureMinimapButton()
   border:SetSize(53, 53)
   border:SetPoint("TOPLEFT")
   border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+
+  -- WIM-style count: white + black outline, centered on the button.
+  local unreadFS = minimapBtn:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+  unreadFS:SetPoint("CENTER", minimapBtn, "CENTER", 1, -1)
+  unreadFS:SetTextColor(1, 1, 1, 1)
+  unreadFS:SetJustifyH("CENTER")
+  unreadFS:SetJustifyV("MIDDLE")
+  local fontPath = unreadFS:GetFont()
+  if fontPath then
+    unreadFS:SetFont(fontPath, 13, "OUTLINE")
+  end
+  unreadFS:Hide()
+  minimapBtn.unreadFS = unreadFS
 
   minimapBtn:SetScript("OnClick", function(_, button)
     local ui = GR:GetModule("UI")
@@ -141,7 +207,22 @@ function MinimapButton:OnEnable()
   combat:SetScript("OnEvent", function()
     if pendingMinimapUpdate then
       UpdateMinimapButton()
+    elseif pendingUnreadUpdate then
+      UpdateUnreadBadge()
     end
+  end)
+
+  GR:BindMessage(self, "WORKSHOP_CHANGED", function()
+    UpdateUnreadBadge()
+  end)
+  GR:BindMessage(self, "WORKSHOP_READ", function()
+    UpdateUnreadBadge()
+  end)
+  GR:BindMessage(self, "SHARE_WORKSHOP_CHANGED", function()
+    UpdateUnreadBadge()
+  end)
+  GR:BindMessage(self, "GUILD_UPDATE", function()
+    UpdateUnreadBadge()
   end)
 end
 
@@ -151,4 +232,5 @@ function MinimapButton:OnDisable()
   StopMinimapDrag()
   GR:ReleaseEventFrame(self._combatFrame)
   self._combatFrame = nil
+  if GR.UnbindMessages then GR:UnbindMessages(self) end
 end

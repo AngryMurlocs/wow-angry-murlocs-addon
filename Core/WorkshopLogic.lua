@@ -8,7 +8,8 @@ GR.WorkshopLogic = WL
 
 WL.MAX_TITLE = 80
 WL.MAX_BODY = 400
-WL.MAX_ENTRIES = 200
+WL.MAX_ENTRIES = 200 -- open entries only (see CountOpenEntries)
+WL.MAX_ARCHIVE = 500 -- closed/cancelled kept separately from the open cap
 WL.MAX_PLEDGE = 1000000
 WL.MAX_DUE_AT = 2147483647 -- unix wall times (not qty-capped)
 WL.MAX_CHAT_MSG = 200
@@ -48,8 +49,46 @@ function WL.Ensure(ws)
   ws.chat = type(ws.chat) == "table" and ws.chat or {}
   ws.deliveries = type(ws.deliveries) == "table" and ws.deliveries or {}
   ws.ui = type(ws.ui) == "table" and ws.ui or {}
+  ws.readIds = type(ws.readIds) == "table" and ws.readIds or {}
   ws.nextSeq = math.max(1, math.floor(tonumber(ws.nextSeq) or 1))
+  -- First introduction of the unread counter: treat every already-known entry as read
+  -- so only jobs that arrive later (live or catchup) can appear as unread.
+  if not ws.readSeeded then
+    for id, e in pairs(ws.entries) do
+      if type(e) == "table" then
+        ws.readIds[tostring(id)] = true
+      end
+    end
+    ws.readSeeded = true
+  end
   return ws
+end
+
+--- Mark a workshop entry as read. Returns true when the set changed.
+function WL.MarkWorkshopRead(ws, entryId)
+  ws = WL.Ensure(ws)
+  entryId = tostring(entryId or "")
+  if entryId == "" or entryId == "demo" then return false end
+  if ws.readIds[entryId] then return false end
+  ws.readIds[entryId] = true
+  return true
+end
+
+--- Open foreign jobs the viewer has not opened in detail yet.
+function WL.CountUnreadWorkshop(ws, viewerKey)
+  ws = WL.Ensure(ws)
+  viewerKey = CharKey(viewerKey)
+  local n = 0
+  for id, e in pairs(ws.entries) do
+    if type(e) == "table" and e.status == "open" then
+      if not viewerKey or not Same(e.creatorKey, viewerKey) then
+        if not ws.readIds[tostring(id)] then
+          n = n + 1
+        end
+      end
+    end
+  end
+  return n
 end
 
 function WL.MakeId(creator, created, seq)
@@ -212,6 +251,42 @@ function WL.PrimaryItemId(entry)
   return tonumber(entry.itemId)
 end
 
+--- Distinct item positions on an entry (1 = unambiguous for legacy wire).
+function WL.EntryItemCount(entry)
+  if type(entry) ~= "table" then return 0 end
+  if type(entry.items) == "table" and #entry.items > 0 then
+    local n, seen = 0, {}
+    for i = 1, #entry.items do
+      local id = entry.items[i] and tonumber(entry.items[i].itemId)
+      if id and id >= 1 and not seen[id] then
+        seen[id] = true
+        n = n + 1
+      end
+    end
+    return n
+  end
+  if tonumber(entry.itemId) and tonumber(entry.itemId) >= 1 then return 1 end
+  return 0
+end
+
+function WL.IsMultiItem(entry)
+  return WL.EntryItemCount(entry) > 1
+end
+
+--- Delivery/credit item: never invent PrimaryItemId on multi-item orders.
+-- Missing/invalid id on a single-item order may fall back to that sole item.
+function WL.ResolveDeliveryItemId(entry, itemId)
+  itemId = tonumber(itemId)
+  if itemId and itemId >= 1 then
+    if WL.ItemTargetQty(entry, itemId) or WL.EntryAcceptsItemId(entry, itemId) then
+      return itemId
+    end
+    return nil
+  end
+  if WL.IsMultiItem(entry) then return nil end
+  return WL.PrimaryItemId(entry)
+end
+
 function WL.ItemTargetQty(entry, itemId)
   itemId = tonumber(itemId)
   if not itemId or type(entry) ~= "table" then return nil end
@@ -334,7 +409,7 @@ end
 local function DeliveryItemId(d, entry)
   local id = d and tonumber(d.itemId)
   if id and id >= 1 then return id end
-  return WL.PrimaryItemId(entry)
+  return WL.ResolveDeliveryItemId(entry, nil)
 end
 
 --- Min pledge = confirmed + unresolved ship remainders (optionally per itemId).
@@ -600,13 +675,53 @@ local function SetRaidPin(entry, actor, now, on)
   end
 end
 
---- Officer always; unknown_rank deferred unless softTrust (wire).
+--- Officer/leader only. softTrust no longer grants pin rights (1.0.0 rule).
+-- unknown_rank → "defer" so UI can wait for roster; never treat as officer.
 function WL.CanRaidPin(roster, actor, softTrust)
   local ok, why = WL.IsOfficer(roster, actor)
   if ok then return true, nil end
-  if why == "unknown_rank" and not softTrust then return false, "defer" end
-  if softTrust then return true, nil end
+  if why == "unknown_rank" then return false, "defer" end
   return false, "not_officer"
+end
+
+function WL.CountOpenEntries(ws)
+  ws = WL.Ensure(ws)
+  local n = 0
+  for _, e in pairs(ws.entries) do
+    if type(e) == "table" and e.status == "open" then n = n + 1 end
+  end
+  return n
+end
+
+function WL.CountArchivedEntries(ws)
+  ws = WL.Ensure(ws)
+  local n = 0
+  for _, e in pairs(ws.entries) do
+    if type(e) == "table" and e.status ~= "open" then n = n + 1 end
+  end
+  return n
+end
+
+--- Move oldest archived entries out when over MAX_ARCHIVE (tombstone preserved).
+function WL.PruneArchive(ws, now)
+  ws = WL.Ensure(ws)
+  local archived = {}
+  for id, e in pairs(ws.entries) do
+    if type(e) == "table" and e.status ~= "open" then
+      archived[#archived + 1] = { id = id, t = tonumber(e.updatedAt) or tonumber(e.createdAt) or 0 }
+    end
+  end
+  if #archived <= WL.MAX_ARCHIVE then return 0 end
+  table.sort(archived, function(a, b) return a.t < b.t end)
+  local drop = #archived - WL.MAX_ARCHIVE
+  local removed = 0
+  for i = 1, drop do
+    local id = archived[i].id
+    ws.entries[id] = nil
+    ws.tombstones[id] = ws.tombstones[id] or { rev = 0, at = now or 0, reason = "archive_prune" }
+    removed = removed + 1
+  end
+  return removed
 end
 
 function WL.EnsureChat(ws, entryId)
@@ -665,17 +780,16 @@ function WL.ApplyAction(ws, action, actor, roster, now)
         if not ok then return nil, aerr end
       end
       if action.raidPin then
-        local can = WL.CanRaidPin(roster, actor, action.softTrust)
+        local can = WL.CanRaidPin(roster, actor, nil)
         if can then SetRaidPin(existing, actor, now, true) end
-        -- Non-officer: ignore raidPin, publish still succeeds.
+        -- Non-officer / unknown rank: ignore raidPin, publish still succeeds.
       end
       existing.revision = (tonumber(existing.revision) or 0) + 1
       existing.updatedAt = now
       return existing, nil
     end
-    local n = 0
-    for _ in pairs(ws.entries) do n = n + 1 end
-    if n >= WL.MAX_ENTRIES then return nil, "full" end
+    WL.PruneArchive(ws, now)
+    if WL.CountOpenEntries(ws) >= WL.MAX_ENTRIES then return nil, "full" end
     local entry = {
       id = id,
       creatorKey = actor,
@@ -696,9 +810,10 @@ function WL.ApplyAction(ws, action, actor, roster, now)
       local ok, aerr = ApplyQtyFields(entry, action)
       if not ok then return nil, aerr end
     end
-    -- New raid publishes always pin (creator); officer gate only for later pin ops.
+    -- Raid pin on create requires officer/leader (same rule as later pin ops).
     if action.raidPin then
-      SetRaidPin(entry, actor, now, true)
+      local can = WL.CanRaidPin(roster, actor, nil)
+      if can then SetRaidPin(entry, actor, now, true) end
     end
     ws.entries[id] = entry
     return entry, nil
@@ -708,10 +823,15 @@ function WL.ApplyAction(ws, action, actor, roster, now)
     local id = tostring(action.id or "")
     local e = ws.entries[id]
     if not e or not IsOpen(e) then return nil, "missing" end
-    local soft = action.softTrust and true or false
-    local can, cerr = WL.CanRaidPin(roster, actor, soft)
+    local can, cerr = WL.CanRaidPin(roster, actor, nil)
     if not can then return nil, cerr or "not_officer" end
-    SetRaidPin(e, actor, now, op == "raid_pin")
+    local wantOn = (op == "raid_pin")
+    local already = not not e.raidPin
+    if already == wantOn then
+      -- Duplicate pin/unpin from wire: no revision bump.
+      return e, "noop"
+    end
+    SetRaidPin(e, actor, now, wantOn)
     e.revision = (tonumber(e.revision) or 0) + 1
     e.updatedAt = now
     return e, nil
@@ -969,7 +1089,38 @@ function WL.ApplyAction(ws, action, actor, roster, now)
     local existing = ws.deliveries[deliveryId]
     if existing then
       if existing.status == "failed" then return nil, "failed" end
-      -- idempotent re-send of same ship
+      -- Merge into a credit-first / ambiguous shell (fill member, item, qty).
+      local shipItemId = WL.ResolveDeliveryItemId(e, action.itemId)
+      if (not existing.memberKey or existing.memberKey == "unknown") and actorKey then
+        existing.memberKey = actorKey
+      end
+      if not tonumber(existing.itemId) and shipItemId then
+        existing.itemId = shipItemId
+        existing.needsItem = nil
+      end
+      existing.shippedQty = math.max(math.floor(tonumber(existing.shippedQty) or 0), qty)
+      if action.evidenceKey then
+        existing.evidenceKey = tostring(action.evidenceKey)
+      end
+      if action.method then existing.method = action.method end
+      if existing.status == "received" or (tonumber(existing.receivedQty) or 0) > 0 then
+        -- keep received/credited; still a valid ship notice
+      elseif existing.status ~= "credited" then
+        existing.status = "sent"
+      end
+      existing.shippedAt = existing.shippedAt or now
+      -- Ensure assignee floor for in-transit.
+      WL.EnsureAssigneeByItem(a, e)
+      local bindId = tonumber(existing.itemId) or shipItemId
+      if bindId then
+        local slot = GetByItemSlot(a, bindId)
+        local minP = WL.MinPledge(ws, entryId, actorKey, bindId)
+        if slot.pledged < minP then
+          SetByItemSlot(a, bindId, { pledged = minP, confirmed = slot.confirmed })
+        end
+      end
+      e.assignees[actorKey] = a
+      e.updatedAt = now
       return existing, "dup"
     end
     -- evidenceKey merge: two local ids for same deposit → reuse first
@@ -977,7 +1128,10 @@ function WL.ApplyAction(ws, action, actor, roster, now)
       local byEv = WL.FindDeliveryByEvidenceKey(ws, action.evidenceKey)
       if byEv then return byEv, "dup_evidence" end
     end
-    local shipItemId = WL.ResolvePledgeItemId(e, action.itemId) or WL.PrimaryItemId(e)
+    local shipItemId = WL.ResolveDeliveryItemId(e, action.itemId)
+    if WL.IsMultiItem(e) and not shipItemId then
+      return nil, "need_item"
+    end
     local d = {
       id = deliveryId,
       entryId = entryId,
@@ -1040,10 +1194,12 @@ function WL.ApplyAction(ws, action, actor, roster, now)
         end
       end
       if not d then
+        local recvItemId = WL.ResolveDeliveryItemId(e, action.itemId)
         d = {
           id = deliveryId,
           entryId = entryId,
           memberKey = memberKey,
+          itemId = recvItemId,
           shippedQty = math.max(0, math.floor(tonumber(action.shippedQty) or tonumber(action.receivedQty) or 0)),
           shippedAt = now,
           receivedQty = 0,
@@ -1058,6 +1214,11 @@ function WL.ApplyAction(ws, action, actor, roster, now)
       end
     end
     if d.status == "failed" then return nil, "failed" end
+    -- Attach itemId when a later message supplies it (credit-before-ship / WPDI).
+    if action.itemId and not tonumber(d.itemId) then
+      local bind = WL.ResolveDeliveryItemId(ws.entries[d.entryId], action.itemId)
+      if bind then d.itemId = bind end
+    end
     local recv = Int(action.receivedQty, 0, WL.MAX_PLEDGE)
     if recv == nil then return nil, "bad_qty" end
     -- Cumulative received: never decrease.
@@ -1082,7 +1243,14 @@ function WL.ApplyAction(ws, action, actor, roster, now)
     local a = e.assignees[mk]
     if not a then return nil, "not_assignee" end
     WL.EnsureAssigneeByItem(a, e)
+    if action.itemId and not tonumber(d.itemId) then
+      local bind = WL.ResolveDeliveryItemId(e, action.itemId)
+      if bind then d.itemId = bind end
+    end
     local creditItemId = DeliveryItemId(d, e)
+    if WL.IsMultiItem(e) and not creditItemId then
+      return nil, "need_item"
+    end
     local slot = creditItemId and GetByItemSlot(a, creditItemId) or nil
     local pledged = slot and slot.pledged or (tonumber(a.pledged) or 0)
     local confirmed = slot and slot.confirmed or (tonumber(a.confirmed) or 0)

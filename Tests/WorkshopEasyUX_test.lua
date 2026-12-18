@@ -140,10 +140,20 @@ do
   for _ in pairs(bSync:GetBag().deliveries or {}) do before = before + 1 end
   draft = bMail:PrepareDraft(e.id, 118, 2, "Alice")
   bMail:BeginSend()
+  -- Bare MAIL_SEND_SUCCESS must not book; explicit confirm with match does.
   bMail:OnSendSuccess(nil)
+  local mid = 0
+  for _ in pairs(bSync:GetBag().deliveries or {}) do mid = mid + 1 end
+  check("bare success does not ship", mid == before, mid)
+  bMail:ConfirmSend({
+    recipient = "Alice",
+    itemId = 118,
+    qty = 2,
+    orderCode = draft.orderCode,
+  })
   local after = 0
   for _ in pairs(bSync:GetBag().deliveries or {}) do after = after + 1 end
-  check("ship once on success", after == before + 1, after)
+  check("ship once on confirm", after == before + 1, after)
 end
 
 print(string.format("%d failures", fails))

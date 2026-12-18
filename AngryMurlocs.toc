@@ -42,7 +42,6 @@ Modules\WorkshopSync.lua
 Modules\WorkshopMailTrack.lua
 Modules\WorkshopGuildBankTrack.lua
 Modules\UI.lua
-Modules\WorkshopDevUnlock.lua
 Modules\WorkshopPanel.lua
 Modules\ProfRecipePanel.lua
 Modules\MinimapButton.lua

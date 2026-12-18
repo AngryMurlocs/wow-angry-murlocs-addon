@@ -26,6 +26,45 @@ local answering = {} -- "requester|reqId" -> true while our response is queued
 -- Entry headers (legacy 0 + sight) that arrived before any origin created the foe.
 local pendingHeaders = {} -- "reqId|killer" -> hdr table
 
+-- Completeness accounting. One bucket per responder for the CURRENT request only
+-- (sync.recv, rebuilt on every page / retry). A bucket holds each validated logical
+-- record once: an entry header ("E|killer") and an origin counter
+-- ("O|killer|origin|n|seq|t") are distinct records, so a repeated header can never
+-- stand in for an origin that was lost on the wire.
+local RECV_MAX_SENDERS = 4
+local RECV_MAX_KEYS = 2000
+
+local function ResetCounting()
+  sync.carried = (sync.carried or 0) + (sync.received or 0)
+  sync.received = 0
+  sync.expected = nil
+  sync.responder = nil
+  sync.recv = {}
+end
+
+local function BucketCount(sender)
+  local b = sync.recv and sync.recv[sender]
+  return b and b.n or 0
+end
+
+-- True when key is new for this sender and request.
+local function NoteRecord(sender, key)
+  if type(sync.recv) ~= "table" or type(sender) ~= "string" then return false end
+  local b = sync.recv[sender]
+  if not b then
+    local senders = 0
+    for _ in pairs(sync.recv) do senders = senders + 1 end
+    if senders >= RECV_MAX_SENDERS then return false end
+    b = { n = 0, seen = {} }
+    sync.recv[sender] = b
+  end
+  if b.seen[key] or b.n >= RECV_MAX_KEYS then return false end
+  b.seen[key] = true
+  b.n = b.n + 1
+  if sync.responder == sender then sync.received = b.n end
+  return true
+end
+
 local function SyncStore()
   local scope = Wanted:Scope()
   return scope and scope.sync
@@ -69,6 +108,9 @@ local OnSyncTimeout
 local function SendSyncRequest(cursorT, cursorKey, target, isRetry)
   sync.reqId = "r" .. tostring(math.random(1, 99999999))
   if not isRetry then sync.pages = (sync.pages or 0) + 1 end
+  -- New request id: counting starts over. Records or an end marker of an earlier
+  -- page carry another reqId and are ignored; nothing is inherited from it.
+  ResetCounting()
   sync.cursorT, sync.cursorKey = cursorT, cursorKey
   local payload = P.EncodeSR(sync.reqId, cursorT, cursorKey, target or "")
   if not payload or not Comm:Send(payload, "ctrl", "sync") then
@@ -166,12 +208,14 @@ local function OnHeader(sender, data)
     -- Same tie-break as YieldIfDuplicate: follow the responder that keeps sending.
     local cur, new = U.CharKey(sync.responder), U.CharKey(sender)
     if not (new and cur and new < cur) then return end
-    SetSyncState("receiving", { responder = sender, expected = data.count, received = 0 })
+    -- Responder change: only the new responder's own records count from here on.
+    SetSyncState("receiving", { responder = sender, expected = data.count, received = BucketCount(sender) })
     ArmTimeout(SYNC_IDLE_TIMEOUT, OnSyncTimeout)
     return
   end
   if sync.state ~= "waiting" then return end
-  SetSyncState("receiving", { responder = sender, expected = data.count, received = 0 })
+  -- Records that beat the header were bucketed per sender; keep this sender's.
+  SetSyncState("receiving", { responder = sender, expected = data.count, received = BucketCount(sender) })
   ArmTimeout(SYNC_IDLE_TIMEOUT, OnSyncTimeout)
 end
 
@@ -181,13 +225,17 @@ local function OnEnd(sender, data)
   if sync.responder and sender ~= sync.responder then return end
   sync.timerToken = nil
   local store = SyncStore()
-  local expected = tonumber(sync.expected) or tonumber(data.count) or 0
-  local received = tonumber(sync.received) or 0
+  -- Header and end marker both state how many records the page holds; trust the
+  -- larger so a lost or lying one cannot lower the bar.
+  local expected = math.max(tonumber(sync.expected) or 0, tonumber(data.count) or 0)
+  -- Unique validated records from this responder for this request only.
+  local received = BucketCount(sender)
   if expected > 0 and received < expected then
     -- Short page: do not advance cursor or mark last successful sync.
-    SetSyncState("incomplete", { responder = sender })
+    SetSyncState("incomplete", { responder = sender, expected = expected, received = received })
     return
   end
+  sync.received = received
   if data.more then
     if (sync.pages or 0) < SYNC_AUTO_PAGES then
       SendSyncRequest(data.cursorT, data.cursorKey, sender)
@@ -217,14 +265,29 @@ local function ResolveKillerKey(killer)
 end
 
 local function OnRecord(sender, data)
-  if data.reqId == sync.reqId and (sync.state == "receiving" or sync.state == "waiting")
-      and (not sync.responder or sync.responder == sender) then
-    sync.received = (sync.received or 0) + 1
-    ArmTimeout(SYNC_IDLE_TIMEOUT, OnSyncTimeout)
+  local counting = data.reqId == sync.reqId and (sync.state == "receiving" or sync.state == "waiting")
+  -- Counted only after the content passed validation, and once per logical record.
+  local function Account()
+    if not counting then return end
+    local key
+    if data.kind == "E" then
+      key = "E|" .. string.lower(tostring(data.killer))
+    else
+      key = string.format("O|%s|%s|%s|%s|%s", string.lower(tostring(data.killer)),
+        string.lower(tostring(data.origin)), tostring(data.n), tostring(data.seq), tostring(data.t))
+    end
+    -- Only a new record proves progress; repeats do not extend the idle timeout.
+    if NoteRecord(sender, key) and (not sync.responder or sync.responder == sender) then
+      ArmTimeout(SYNC_IDLE_TIMEOUT, OnSyncTimeout)
+    end
   end
   local now = Wanted:Now()
   local killer = ResolveKillerKey(data.killer)
-  if Wanted:IsGuildMember(killer) then return end
+  -- Valid record the policy skips (guild member): still part of the responder's page.
+  if Wanted:IsGuildMember(killer) then
+    Account()
+    return
+  end
   if data.kind == "E" then
     local hdr = {
       legacy = data.legacy,
@@ -239,6 +302,8 @@ local function OnRecord(sender, data)
       -- Legacy 0 header before any origin: keep sight until MergeOrigin creates the entry.
       pendingHeaders[HeaderKey(data.reqId, killer)] = hdr
     end
+    -- Header applied (or parked): it counts as exactly one record, never as an origin.
+    Account()
     return
   end
   local r = Logic.MergeOrigin(Wanted:State(), cfg, killer, data.origin, data, now, {
@@ -258,7 +323,12 @@ local function OnRecord(sender, data)
       end
     end
     Wanted:ScheduleRefresh()
-  elseif r.reason ~= "dup" then
+    Account()
+  elseif r.reason == "dup" then
+    -- Already known locally: valid content, still one record of this page.
+    Account()
+  else
+    -- Rejected content never counts toward the page.
     Wanted:Reject(r.reason, "WS " .. tostring(killer))
   end
 end
@@ -407,12 +477,13 @@ function Wanted:SyncStatusText()
   local state = sync.state or "idle"
   local text
   if state == "done" then
-    text = string.format(U.L("SYNC_DONE"), sync.received or 0, U.ShortName(sync.responder or "?"))
+    text = string.format(U.L("SYNC_DONE"), (sync.carried or 0) + (sync.received or 0),
+      U.ShortName(sync.responder or "?"))
   elseif state == "receiving" then
     text = string.format(U.L("SYNC_RECEIVING"), sync.received or 0, sync.expected or 0,
       U.ShortName(sync.responder or "?"))
   elseif state == "partial" then
-    text = string.format(U.L("SYNC_PARTIAL"), sync.received or 0)
+    text = string.format(U.L("SYNC_PARTIAL"), (sync.carried or 0) + (sync.received or 0))
   elseif state == "incomplete" then
     text = string.format(U.L("SYNC_INCOMPLETE"), sync.received or 0, sync.expected or 0)
   else

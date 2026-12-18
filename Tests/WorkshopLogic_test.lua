@@ -208,18 +208,22 @@ do
     op = "publish", kind = "help", title = "fake raid",
     raidPin = true,
   }, "Bob-Realm", rosterOff, 302)
-  check("non-officer new publish still pins", autoPin and autoPin.raidPin == true)
+  check("non-officer new publish does not pin", autoPin and not autoPin.raidPin)
   local list = WL.List(ws, "all", "Alice-Realm", 310)
-  check("raid pins sort before normal", list[1] and list[1].raidPin and list[2] and list[2].raidPin)
-  check("normal after raid pins", list[3] and list[3].id == normal.id)
+  check("raid pin sorts before normal", list[1] and list[1].raidPin == true)
+  check("unpinned after raid pin", list[2] and not list[2].raidPin)
   local _, perr = WL.ApplyAction(ws, { op = "raid_pin", id = normal.id }, "Bob-Realm", rosterOff, 311)
   check("non-officer cannot pin", perr == "not_officer", perr)
   local pinned = WL.ApplyAction(ws, { op = "raid_pin", id = normal.id }, "Alice-Realm", rosterOff, 312)
   check("officer pins other entry", pinned and pinned.raidPin == true)
-  local soft = WL.ApplyAction(ws, {
+  local soft, serr = WL.ApplyAction(ws, {
     op = "raid_unpin", id = raid.id, softTrust = true,
   }, "Bob-Realm", rosterOff, 313)
-  check("softTrust unpin", soft and not soft.raidPin)
+  check("softTrust does not grant unpin", soft == nil and serr == "not_officer", serr)
+  local officerUnpin = WL.ApplyAction(ws, {
+    op = "raid_unpin", id = raid.id,
+  }, "Alice-Realm", rosterOff, 314)
+  check("officer can unpin", officerUnpin and not officerUnpin.raidPin)
 end
 
 do
@@ -287,11 +291,13 @@ do
     op = "publish", kind = "help", title = "Herb run",
     profKey = "herb",
   }, "Alice-Realm", nil, 601)
+  local rosterLead = { { name = "Alice-Realm", rankIndex = 0, officerCapable = true } }
   local raid = WL.ApplyAction(ws, {
     op = "publish", kind = "help", title = "MC mats",
     targetQty = 20, itemId = 17010, deliveryMethod = "mail",
-    raidPin = true, softTrust = true,
-  }, "Alice-Realm", nil, 602)
+    raidPin = true,
+  }, "Alice-Realm", rosterLead, 602)
+  check("overview raid publish pinned", raid and raid.raidPin == true)
   local guild = WL.ListOverviewGuild(ws)
   check("ListOverviewGuild has 2", #guild == 2, #guild)
   local ids = {}
@@ -384,6 +390,37 @@ do
   local bob = e.assignees[WL.CharKey("Bob-Realm")]
   check("bob aggregate pledged 8", bob and bob.pledged == 8)
   check("bob byItem 118", bob and bob.byItem and bob.byItem[118] and bob.byItem[118].pledged == 8)
+end
+
+do
+  local ws = WL.Ensure({})
+  local e = WL.ApplyAction(ws, {
+    op = "publish", kind = "help", title = "Unread job",
+  }, "Alice-Realm", nil, 800)
+  check("unread: creator sees 0", WL.CountUnreadWorkshop(ws, "Alice-Realm") == 0)
+  check("unread: other sees 1", WL.CountUnreadWorkshop(ws, "Bob-Realm") == 1, WL.CountUnreadWorkshop(ws, "Bob-Realm"))
+  e.revision = (tonumber(e.revision) or 1) + 3
+  check("unread: revision bump stays 1", WL.CountUnreadWorkshop(ws, "Bob-Realm") == 1)
+  check("unread: mark read changes", WL.MarkWorkshopRead(ws, e.id) == true)
+  check("unread: after detail 0", WL.CountUnreadWorkshop(ws, "Bob-Realm") == 0)
+  check("unread: mark again noop", WL.MarkWorkshopRead(ws, e.id) == false)
+
+  local existing = WL.ApplyAction(WL.Ensure({}), {
+    op = "publish", kind = "help", title = "Old job",
+  }, "Alice-Realm", nil, 801)
+  local seeded = {
+    schema = 1,
+    entries = { [existing.id] = existing },
+    readIds = {},
+  }
+  WL.Ensure(seeded)
+  check("unread: first seed marks existing read", WL.CountUnreadWorkshop(seeded, "Bob-Realm") == 0)
+  local neu = WL.ApplyAction(seeded, {
+    op = "publish", kind = "help", title = "Catchup new",
+  }, "Alice-Realm", nil, 802)
+  check("unread: new after seed counts", WL.CountUnreadWorkshop(seeded, "Bob-Realm") == 1)
+  WL.ApplyAction(seeded, { op = "close", id = neu.id }, "Alice-Realm", nil, 803)
+  check("unread: closed drops count", WL.CountUnreadWorkshop(seeded, "Bob-Realm") == 0)
 end
 
 print(string.format("%d failures", fails))

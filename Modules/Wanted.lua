@@ -210,7 +210,13 @@ function Wanted:ScheduleRefresh()
 end
 
 -- Own death with a verified killer (Death module decides). Victim = this client.
-function Wanted:RecordOwnDeath(killer, zone)
+-- scopeKey (optional): guild scope stamped at death. A different live scope
+-- means the guild changed meanwhile: nothing is recorded or sent.
+function Wanted:RecordOwnDeath(killer, zone, scopeKey)
+  if scopeKey ~= nil and scopeKey ~= (U.GuildScopeKey and U.GuildScopeKey()) then
+    self:Reject("guild_scope", tostring(killer))
+    return { ok = false, reason = "guild_scope" }
+  end
   local key = self:NormalizeKiller(killer)
   if not key then return { ok = false, reason = "bad_names" } end
   if self:IsGuildMember(key) then
@@ -232,7 +238,9 @@ function Wanted:RecordOwnDeath(killer, zone)
     local payload = P.EncodeWK({
       killer = key, origin = originWire, n = r.n, seq = r.seq, t = r.t, zone = r.zone,
     })
-    if payload then Comm:Send(payload, "kill", "death") end
+    if payload then
+      Comm:Send(payload, "kill", "death", scopeKey and { scopeKey = scopeKey } or nil)
+    end
   else
     self:Reject("privacy", "WK " .. key)
   end

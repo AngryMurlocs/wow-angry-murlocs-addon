@@ -554,7 +554,17 @@ function U.EnsureScopeTable(scope)
   ws.chat = type(ws.chat) == "table" and ws.chat or {}
   ws.deliveries = type(ws.deliveries) == "table" and ws.deliveries or {}
   ws.ui = type(ws.ui) == "table" and ws.ui or {}
+  ws.readIds = type(ws.readIds) == "table" and ws.readIds or {}
   ws.nextSeq = math.max(1, math.floor(tonumber(ws.nextSeq) or 1))
+  -- Seed existing entries as read once (same rule as WorkshopLogic.Ensure).
+  if not ws.readSeeded then
+    for id, e in pairs(ws.entries) do
+      if type(e) == "table" then
+        ws.readIds[tostring(id)] = true
+      end
+    end
+    ws.readSeeded = true
+  end
   return scope
 end
 

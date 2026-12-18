@@ -1232,6 +1232,22 @@ local function IsFriendlyKiller(killer)
   return false
 end
 
+-- Guild membership at the moment of death: scope key plus the leave epoch
+-- (Comm:OnGuildLeft bumps it). A delayed resolve may only touch guild state
+-- while both still match; leaving and rejoining the same club does not.
+local function CaptureGuildStamp()
+  return {
+    scopeKey = U.GuildScopeKey and U.GuildScopeKey() or nil,
+    epoch = Comm.GuildEpoch and Comm:GuildEpoch() or 0,
+  }
+end
+
+local function GuildStampValid(stamp)
+  if type(stamp) ~= "table" then return false end
+  local cur = CaptureGuildStamp()
+  return cur.scopeKey == stamp.scopeKey and cur.epoch == stamp.epoch
+end
+
 local function CaptureDeathContext()
   return {
     ctx = DeathContext(),
@@ -1240,11 +1256,19 @@ local function CaptureDeathContext()
     wallTime = U.WallTime(),
     charmed = RecentlyCharmed(),
     npcBoundary = NpcLifeBoundary(),
+    guild = CaptureGuildStamp(),
+    scopeKey = U.GuildScopeKey and U.GuildScopeKey() or nil,
   }
 end
 
 function Death:BroadcastLocalDeath(info, snapshot, recapContext)
   snapshot = snapshot or CaptureDeathContext()
+  -- Hand-built snapshots (no stamp) are stamped now.
+  if not snapshot.guild then
+    snapshot.guild = CaptureGuildStamp()
+    snapshot.scopeKey = snapshot.guild.scopeKey
+  end
+  local guildOk = GuildStampValid(snapshot.guild)
   if not info then info, recapContext = ResolveDeath(snapshot.wallTime, snapshot) end
   ApplyFaction(info)
   local ctx, zone, mapId = snapshot.ctx, snapshot.zone, snapshot.mapId
@@ -1275,10 +1299,14 @@ function Death:BroadcastLocalDeath(info, snapshot, recapContext)
       killerFriendly = cause == "player" and IsFriendlyKiller(info.killer),
     })
     verdict = ok and "counted" or why
-    if ok then
+    if ok and not guildOk then
+      -- Left / switched / rejoined since the death: no guild Wanted entry.
+      verdict = "guild_scope"
+      if GR.Diag then GR.Diag:Reject("guild_scope", tostring(info.killer)) end
+    elseif ok then
       local wanted = GR:GetModule("Wanted")
       if wanted and wanted.RecordOwnDeath then
-        wanted:RecordOwnDeath(info.killer, zone)
+        wanted:RecordOwnDeath(info.killer, zone, snapshot.scopeKey)
       end
     elseif GR.Diag then
       GR.Diag:Reject(why, tostring(info.suspect or info.killer))
@@ -1288,6 +1316,13 @@ function Death:BroadcastLocalDeath(info, snapshot, recapContext)
 
   -- Battlegrounds/arenas: Wanted already rejects; do not toast or wire DEATH.
   if ctx.instanceType == "pvp" or ctx.instanceType == "arena" then return end
+
+  -- Stale guild (left, switched, or left and rejoined): no guild broadcast.
+  -- Re-check now: the diagnostics above ran after the Wanted decision.
+  if not guildOk or not GuildStampValid(snapshot.guild) then
+    if GR.Diag then GR.Diag:Reject("guild_scope", "DEATH") end
+    return
+  end
 
   -- No local toast. Guildmates still get DEATH_UPDATE and the guild message.
   GR:SendMessage("DEATH_UPDATE", fullName, {
@@ -1319,7 +1354,7 @@ function Death:BroadcastLocalDeath(info, snapshot, recapContext)
     spellId and tostring(math.floor(tonumber(spellId) or 0)) or "",
     faction or "",
     Sanitize(pet or "", DEATH_NAME_MAX)
-  ), "kill", "death")
+  ), "kill", "death", snapshot.scopeKey and { scopeKey = snapshot.scopeKey } or nil)
 end
 
 local function CancelPendingDeath()
