@@ -16,4 +16,5 @@ ignore:
   - CHANGELOG.md
   - Tests
   - tools
+  # Dev-only unlock stub (not referenced by AngryMurlocs.toc in player builds).
   - Modules/WorkshopDevUnlock.lua

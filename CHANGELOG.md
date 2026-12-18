@@ -1,5 +1,19 @@
 # AngryMurlocs Changelog
 
+## Unreleased
+
+- Workshop deliveries credit the correct item when a job asks for more than one
+- Withdrawing a pledge frees the reserved amount for everyone in the guild
+- Other mail no longer counts as a workshop delivery; you confirm the matching send
+- Creators can confirm mail and guild-bank deliveries from the job menu, even without an automatic notice
+- Confirmation menu lines name the helper, amount and item
+- Enchant workshop jobs keep their recipe and show under the right filters
+- Finished jobs no longer block new ones; only open jobs count toward the limit
+- If a job could not be sent, you see that and can try again
+- After being offline, open workshop jobs catch up from guildmates who share the board
+- A death while leaving or rejoining the guild no longer posts Wanted or death mail to the wrong roster
+- Wanted sync no longer treats an incomplete reply as finished
+
 ## 1.0.0
 
 - The raid loot window is gone: no more loot master, roll calls, roll window or export string for murlocs.eu. Raids and loot are now organised through RaidSignup
