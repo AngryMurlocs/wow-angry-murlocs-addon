@@ -1262,6 +1262,13 @@ local function ShowDetail(id, opts)
   if C.frame then C.frame:Hide() end
   if B.detailChrome then B.detailChrome:Show() end
   SaveUiSnap()
+  -- Unread badge: only opening a real job detail marks it read.
+  if id and not IsDemoId(id) and WL.MarkWorkshopRead then
+    local ws = Bag()
+    if ws and WL.MarkWorkshopRead(ws, id) then
+      GR:SendMessage("WORKSHOP_READ", id)
+    end
+  end
   UI.RefreshWorkshopDetail()
 end
 
@@ -1389,6 +1396,53 @@ function F.PaintBoardRow(row, e)
   row:Show()
 end
 
+local function EnsureBoardRow(i)
+  if B.rows[i] then return B.rows[i] end
+  if not B.listChild then return nil end
+  local row = CreateFrame("Button", nil, B.listChild)
+  row:SetHeight(LY.ROW_H - 2)
+  row:RegisterForClicks("LeftButtonUp")
+  row._amRowIndex = i
+  row.bg = row:CreateTexture(nil, "BACKGROUND")
+  row.bg:SetAllPoints()
+  PaintRowBg(row.bg, 0.05, 0.06, 0.05, 0.35)
+  row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+  row.icons = {}
+  for ii = 1, LY.ICON_MAX do
+    local tex = row:CreateTexture(nil, "ARTWORK")
+    tex:SetSize(LY.ICON_SZ, LY.ICON_SZ)
+    tex:SetPoint("LEFT", 6 + (ii - 1) * (LY.ICON_SZ + 2), 0)
+    tex:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
+    tex:Hide()
+    row.icons[ii] = tex
+  end
+  row.icon = row.icons[1]
+  row.icon:Show()
+  row.statusFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  row.statusFS:SetPoint("RIGHT", -6, 0)
+  row.statusFS:SetWidth(LY.STATUS_COL_W)
+  row.statusFS:SetJustifyH("RIGHT")
+  row.statusFS:SetWordWrap(false)
+  row.titleFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  row.titleFS:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 6, 2)
+  row.titleFS:SetWidth(LY.LIST_W - LY.ICON_SZ - LY.STATUS_COL_W - 24)
+  row.titleFS:SetJustifyH("LEFT")
+  row.titleFS:SetWordWrap(false)
+  row.metaFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  row.metaFS:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 6, -2)
+  row.metaFS:SetWidth(LY.LIST_W - LY.ICON_SZ - LY.STATUS_COL_W - 24)
+  row.metaFS:SetJustifyH("LEFT")
+  row.metaFS:SetWordWrap(false)
+  if T and T.SetTextColor then T.SetTextColor(row.metaFS, T.MUTED) end
+  row:SetScript("OnClick", function(self)
+    if self.isSection then return end
+    if self.entryId then ShowDetail(self.entryId) end
+  end)
+  row:Hide()
+  B.rows[i] = row
+  return row
+end
+
 function UI.RefreshWorkshopBoard()
   if not B.listChrome or not B.listChrome:IsShown() then return end
   MarkFilters()
@@ -1408,16 +1462,23 @@ function UI.RefreshWorkshopBoard()
     end
   end
   local n = #display
+  -- Grow row pool past the initial 40 so every listed job (up to MAX_ENTRIES) is reachable.
+  local maxRows = math.max(LY.NUM_ROWS, math.min(n, (WL.MAX_ENTRIES or 200) + 8))
   if B.listChild then
     B.listChild:SetHeight(math.max(LY.ROW_H, n * LY.ROW_H))
   end
-  for i = 1, LY.NUM_ROWS do
-    local row = B.rows[i]
+  for i = 1, maxRows do
+    local row = EnsureBoardRow(i)
     if row then
       row:ClearAllPoints()
       row:SetPoint("TOPLEFT", 0, -((i - 1) * LY.ROW_H))
       row:SetPoint("TOPRIGHT", 0, -((i - 1) * LY.ROW_H))
-      F.PaintBoardRow(row, display[i])
+      if i <= n then
+        F.PaintBoardRow(row, display[i])
+      else
+        row:Hide()
+        row.entryId = nil
+      end
     end
   end
   if B.listScroll and B.listScroll.SetVerticalScroll then

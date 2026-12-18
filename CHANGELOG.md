@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The minimap button shows how many new guild workshop jobs you have not opened yet
 - Workshop deliveries credit the correct item when a job asks for more than one
 - Withdrawing a pledge frees the reserved amount for everyone in the guild
 - Other mail no longer counts as a workshop delivery; you confirm the matching send

@@ -49,8 +49,46 @@ function WL.Ensure(ws)
   ws.chat = type(ws.chat) == "table" and ws.chat or {}
   ws.deliveries = type(ws.deliveries) == "table" and ws.deliveries or {}
   ws.ui = type(ws.ui) == "table" and ws.ui or {}
+  ws.readIds = type(ws.readIds) == "table" and ws.readIds or {}
   ws.nextSeq = math.max(1, math.floor(tonumber(ws.nextSeq) or 1))
+  -- First introduction of the unread counter: treat every already-known entry as read
+  -- so only jobs that arrive later (live or catchup) can appear as unread.
+  if not ws.readSeeded then
+    for id, e in pairs(ws.entries) do
+      if type(e) == "table" then
+        ws.readIds[tostring(id)] = true
+      end
+    end
+    ws.readSeeded = true
+  end
   return ws
+end
+
+--- Mark a workshop entry as read. Returns true when the set changed.
+function WL.MarkWorkshopRead(ws, entryId)
+  ws = WL.Ensure(ws)
+  entryId = tostring(entryId or "")
+  if entryId == "" or entryId == "demo" then return false end
+  if ws.readIds[entryId] then return false end
+  ws.readIds[entryId] = true
+  return true
+end
+
+--- Open foreign jobs the viewer has not opened in detail yet.
+function WL.CountUnreadWorkshop(ws, viewerKey)
+  ws = WL.Ensure(ws)
+  viewerKey = CharKey(viewerKey)
+  local n = 0
+  for id, e in pairs(ws.entries) do
+    if type(e) == "table" and e.status == "open" then
+      if not viewerKey or not Same(e.creatorKey, viewerKey) then
+        if not ws.readIds[tostring(id)] then
+          n = n + 1
+        end
+      end
+    end
+  end
+  return n
 end
 
 function WL.MakeId(creator, created, seq)

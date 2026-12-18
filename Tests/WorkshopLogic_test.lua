@@ -392,5 +392,36 @@ do
   check("bob byItem 118", bob and bob.byItem and bob.byItem[118] and bob.byItem[118].pledged == 8)
 end
 
+do
+  local ws = WL.Ensure({})
+  local e = WL.ApplyAction(ws, {
+    op = "publish", kind = "help", title = "Unread job",
+  }, "Alice-Realm", nil, 800)
+  check("unread: creator sees 0", WL.CountUnreadWorkshop(ws, "Alice-Realm") == 0)
+  check("unread: other sees 1", WL.CountUnreadWorkshop(ws, "Bob-Realm") == 1, WL.CountUnreadWorkshop(ws, "Bob-Realm"))
+  e.revision = (tonumber(e.revision) or 1) + 3
+  check("unread: revision bump stays 1", WL.CountUnreadWorkshop(ws, "Bob-Realm") == 1)
+  check("unread: mark read changes", WL.MarkWorkshopRead(ws, e.id) == true)
+  check("unread: after detail 0", WL.CountUnreadWorkshop(ws, "Bob-Realm") == 0)
+  check("unread: mark again noop", WL.MarkWorkshopRead(ws, e.id) == false)
+
+  local existing = WL.ApplyAction(WL.Ensure({}), {
+    op = "publish", kind = "help", title = "Old job",
+  }, "Alice-Realm", nil, 801)
+  local seeded = {
+    schema = 1,
+    entries = { [existing.id] = existing },
+    readIds = {},
+  }
+  WL.Ensure(seeded)
+  check("unread: first seed marks existing read", WL.CountUnreadWorkshop(seeded, "Bob-Realm") == 0)
+  local neu = WL.ApplyAction(seeded, {
+    op = "publish", kind = "help", title = "Catchup new",
+  }, "Alice-Realm", nil, 802)
+  check("unread: new after seed counts", WL.CountUnreadWorkshop(seeded, "Bob-Realm") == 1)
+  WL.ApplyAction(seeded, { op = "close", id = neu.id }, "Alice-Realm", nil, 803)
+  check("unread: closed drops count", WL.CountUnreadWorkshop(seeded, "Bob-Realm") == 0)
+end
+
 print(string.format("%d failures", fails))
 if fails > 0 then os.exit(1) end
