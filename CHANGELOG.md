@@ -1,6 +1,6 @@
 # AngryMurlocs Changelog
 
-## Unreleased
+## 1.0.2
 
 - Main window layout cleaned up: workshop left navigation, clearer Overview sections, and tighter Wanted and Settings panels
 - Creating a workshop job is clearer: presets keep separate drafts, Publish sits in the footer, quantities and appointments use plain local fields, and leaving asks before discarding edits
