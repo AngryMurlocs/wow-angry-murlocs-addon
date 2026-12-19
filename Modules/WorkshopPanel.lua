@@ -62,11 +62,12 @@ local OV = {
   minusBtn = nil,
   plusBtn = nil,
 }
+local RLV = GR.RecipeListView
 local LY = {
-  ROW_H = 40,
-  NUM_ROWS = 40,
-  LIST_W = 552,
-  STATUS_COL_W = 120,
+  ROW_H = (T and T.JOB_ROW_H) or 50,
+  NUM_ROWS = 12, -- visible recycled pool (virtual list)
+  LIST_W = 462,
+  STATUS_COL_W = 100,
   ICON_SZ = 28,
   ICON_MAX = 6,
   DETAIL_W = 600,
@@ -75,15 +76,17 @@ local LY = {
   DETAIL_HELP_W = 90,
   LINE_H = 16,
 }
+local boardDisplay = {} -- logical rows for virtual paint
 local F = {} -- format/paint helpers (filled below)
 
 local filter = "open"
 local selectedId
 local detailView = "overview" -- overview | contributors | chat
 local scrollY = 0
-local returnTo = "board" -- board | general
+local returnTo = "board" -- board | general | prefill
 local lastSelectedId
 local demoEntry -- temp viewer preview; never in Bag().entries / never synced
+local createFromPrefill = false
 
 -- Create-form state folded into one table (upvalue budget).
 local C = {
@@ -91,23 +94,34 @@ local C = {
   tabIndex = 1,
   profKey = nil,
   recipeId = nil,
+  enchantTitle = nil,
+  dueMode = "none", -- none | schedule
   catalog = nil,
   catalogEpoch = nil,
   suggest = nil,
   suggestHi = 0,
   suggestRow = nil, -- focused item row index
+  suggestEpoch = 0,
   loadToken = 0,
   itemRows = {}, -- UI row frames
   lineCount = 1,
-  preset = "item", -- item | raid | standing
+  preset = "item", -- item | enchant | raid | standing
   presetBtns = {},
+  drafts = { item = {}, enchant = {}, raid = {}, standing = {} },
 }
 local chatDraft = ""
 local MAX_BANK_TABS = 8
 local MAX_ITEM_ROWS = 8
-local ITEM_ROW_H = 24
--- Row: icon@90 + 18 + gap4 + itemBox280 + gap6 → qtyBox left edge
-local QTY_COL_X = 90 + 18 + 4 + 280 + 6
+local ITEM_ROW_H = 34
+-- Create-form column metrics live on LY to avoid AttachWorkshopBoard upvalue blowups.
+LY.CREATE_LABEL_W = 90
+LY.CREATE_ICON_W = 28
+LY.CREATE_QTY_W = 44
+LY.CREATE_QTY_BTN_W = 22
+LY.CREATE_REMOVE_W = 22
+LY.CREATE_FOOTER_H = 36
+LY.CREATE_DELIVERY_H = 28
+LY.CREATE_TARGET_ROWS = 4
 
 local function Bag()
   local scope = U.GetScopeDB and U.GetScopeDB()
@@ -341,6 +355,23 @@ local function ShouldIncludeEnchantId(R, recipeId, meta, fromEnchProf)
   return false
 end
 
+--- recipeId → profKey for recipes with ≥1 guild crafter.
+-- Declared above BuildEnchantGroups (Lua 5.1: later locals are not visible upvalues).
+local function GuildCraftProfByRecipe()
+  local R = GR:GetModule("ProfRecipes")
+  local out = {}
+  if not (R and R.BuildGuildRecipeIndex) then return out end
+  local index = R.BuildGuildRecipeIndex() or {}
+  for i = 1, #index do
+    local row = index[i]
+    if row and tonumber(row.recipeId) and type(row.profKey) == "string"
+        and type(row.crafters) == "table" and #row.crafters > 0 then
+      out[tonumber(row.recipeId)] = row.profKey
+    end
+  end
+  return out
+end
+
 -- Groups: { { name=, items={ {recipeId,name,icon}... } }... }, flat total count.
 -- Only enchants someone in the guild can craft.
 local function BuildEnchantGroups()
@@ -468,9 +499,36 @@ end
 local function ApplyEnchantSelection(recipeId, name)
   C.recipeId = tonumber(recipeId) or recipeId
   C.profKey = "ench"
+  local label = ResolveEnchantDisplayName(C.recipeId, name)
+  C.enchantTitle = label
   if C.titleBox then
-    C.titleBox:SetText(ResolveEnchantDisplayName(C.recipeId, name))
+    C.titleBox:SetText(label)
   end
+  if F.UpdatePublishEnabled then F.UpdatePublishEnabled() end
+end
+
+local function HexPalette(palette)
+  if type(palette) ~= "table" then return "ffffff" end
+  local r = math.floor(math.max(0, math.min(1, tonumber(palette[1]) or 1)) * 255 + 0.5)
+  local g = math.floor(math.max(0, math.min(1, tonumber(palette[2]) or 1)) * 255 + 0.5)
+  local b = math.floor(math.max(0, math.min(1, tonumber(palette[3]) or 1)) * 255 + 0.5)
+  return string.format("%02x%02x%02x", r, g, b)
+end
+
+--- Local due label with tone color for board/detail strings.
+function F.DueDisplay(dueAt, now)
+  if not WL.FormatDueAt then return nil, nil end
+  now = tonumber(now) or (GetServerTime and GetServerTime()) or 0
+  local text, tone = WL.FormatDueAt(dueAt, now)
+  if not text then return nil, nil end
+  local line = string.format(U.L("WORKSHOP_DUE"), text)
+  if tone == "overdue" then
+    return "|cff" .. HexPalette(T and T.DANGER) .. line .. "|r", tone
+  end
+  if tone == "today" then
+    return "|cff" .. HexPalette(T and T.GOLD) .. line .. "|r", tone
+  end
+  return line, tone
 end
 
 local function AddEnchantMenuButton(parent, hit)
@@ -556,6 +614,7 @@ end
 local function MarkStandingSymbols()
   if not C.symbolBtns then return end
   local cur = C.profKey or ""
+  local selectedLabel = StandingSymbolLabel(cur)
   for i = 1, #C.symbolBtns do
     local btn = C.symbolBtns[i]
     if btn then
@@ -571,56 +630,15 @@ local function MarkStandingSymbols()
       end
     end
   end
-end
-
-local function UpdateTitleRow()
-  local preset = C.preset or "item"
-  local showTitle = (preset == "standing" or preset == "enchant" or preset == "raid")
-  local showKind = (preset ~= "raid" and preset ~= "standing")
-  if C.titleLbl then
-    if showTitle then
-      C.titleLbl:SetText(preset == "enchant" and U.L("WORKSHOP_FIELD_ENCHANT") or U.L("WORKSHOP_FIELD_TITLE"))
-      C.titleLbl:Show()
-    else
-      C.titleLbl:Hide()
-    end
-  end
-  if C.titleBox then
-    if showTitle then
-      C.titleBox:SetWidth(preset == "enchant" and 300 or 420)
-      C.titleBox:Show()
-    else
-      C.titleBox:SetText("")
-      C.titleBox:Hide()
-    end
-  end
-  if C.enchantPickBtn then
-    if preset == "enchant" then
-      C.enchantPickBtn:Show()
-    else
-      C.enchantPickBtn:Hide()
-    end
-  end
-  if C.kindLbl then
-    if showKind then C.kindLbl:Show() else C.kindLbl:Hide() end
-  end
-  if C.kindHelp then
-    if showKind then C.kindHelp:Show() else C.kindHelp:Hide() end
-  end
-  if C.kindHelpLbl then
-    if showKind then C.kindHelpLbl:Show() else C.kindHelpLbl:Hide() end
-  end
-  if C.kindOffer then
-    if showKind then C.kindOffer:Show() else C.kindOffer:Hide() end
-  end
-  if C.kindOfferLbl then
-    if showKind then C.kindOfferLbl:Show() else C.kindOfferLbl:Hide() end
+  if C.symbolNameFS then
+    C.symbolNameFS:SetText(selectedLabel or "")
+    if T and T.SetTextColor then T.SetTextColor(C.symbolNameFS, T.GOLD) end
   end
 end
 
 --- Single board/detail status from entry state.
 function F.EntryStatus(e)
-  if not e then return U.L("WORKSHOP_FILTER_OPEN") end
+  if not e then return U.L("WORKSHOP_STATUS_OPEN") end
   local st = e.status or "open"
   if st == "cancelled" then return U.L("WORKSHOP_STATUS_CANCELLED") end
   if st == "closed" then return U.L("WORKSHOP_STATUS_DONE") end
@@ -632,7 +650,7 @@ function F.EntryStatus(e)
     if free == 0 then return U.L("WORKSHOP_STATUS_FULL") end
     return string.format(U.L("WORKSHOP_STATUS_FREE"), free)
   end
-  return U.L("WORKSHOP_FILTER_OPEN")
+  return U.L("WORKSHOP_STATUS_OPEN")
 end
 
 function F.AssigneeNameList(e)
@@ -707,7 +725,8 @@ function F.BoardContext(e)
     return dest
   end
   if e.dueAt and tonumber(e.dueAt) > 0 then
-    return string.format(U.L("WORKSHOP_DUE"), tostring(e.dueAt))
+    local dueLine = F.DueDisplay(e.dueAt)
+    if dueLine then return dueLine end
   end
   local names = F.AssigneeNameList(e)
   if #names == 0 then return U.L("WORKSHOP_UNASSIGNED") end
@@ -1110,22 +1129,6 @@ function F.PaintBoardIcons(row, e, itemProfById)
   return 6 + n * sz + math.max(0, n - 1) * gap
 end
 
---- recipeId → profKey for recipes with ≥1 guild crafter.
-local function GuildCraftProfByRecipe()
-  local R = GR:GetModule("ProfRecipes")
-  local out = {}
-  if not (R and R.BuildGuildRecipeIndex) then return out end
-  local index = R.BuildGuildRecipeIndex() or {}
-  for i = 1, #index do
-    local row = index[i]
-    if row and tonumber(row.recipeId) and type(row.profKey) == "string"
-        and type(row.crafters) == "table" and #row.crafters > 0 then
-      out[tonumber(row.recipeId)] = row.profKey
-    end
-  end
-  return out
-end
-
 --- itemId → { [profKey] = true } for guild-craftable outputs only.
 local function BuildItemProfMap()
   local R = GR:GetModule("ProfRecipes")
@@ -1239,6 +1242,12 @@ local function ShowList()
   if B.detailChrome then B.detailChrome:Hide() end
   if B.listChrome then B.listChrome:Show() end
   if C.frame then C.frame:Hide() end
+  if UI.SetWorkshopNavVisible then UI.SetWorkshopNavVisible(true) end
+  if UI.RestoreWorkshopReturnCtx and returnTo == "prefill" then
+    returnTo = "board"
+    UI:RestoreWorkshopReturnCtx()
+    return
+  end
   UI.RefreshWorkshopBoard()
 end
 
@@ -1246,7 +1255,7 @@ local function ShowDetail(id, opts)
   opts = opts or {}
   selectedId = id
   lastSelectedId = id
-  if opts.returnTo == "general" or opts.returnTo == "board" then
+  if opts.returnTo == "general" or opts.returnTo == "board" or opts.returnTo == "prefill" then
     returnTo = opts.returnTo
   elseif not opts.keepReturnTo then
     returnTo = "board"
@@ -1261,6 +1270,7 @@ local function ShowDetail(id, opts)
   end
   if C.frame then C.frame:Hide() end
   if B.detailChrome then B.detailChrome:Show() end
+  if UI.SetWorkshopNavVisible then UI.SetWorkshopNavVisible(false) end
   SaveUiSnap()
   -- Unread badge: only opening a real job detail marks it read.
   if id and not IsDemoId(id) and WL.MarkWorkshopRead then
@@ -1283,11 +1293,7 @@ local function GoBackFromDetail()
 end
 
 local function MarkFilters()
-  for id, btn in pairs(B.filterBtns) do
-    if T and T.StyleTabButton then
-      T.StyleTabButton(btn, id == filter)
-    end
-  end
+  -- Left workshop nav owns active chrome; board filter chips removed.
 end
 
 local function MarkViews()
@@ -1298,11 +1304,45 @@ local function MarkViews()
   end
 end
 
-local function SetFilter(id)
+local function SetFilter(id, opts)
+  opts = opts or {}
+  if id ~= "open" and id ~= "all" and id ~= "mine" and id ~= "done" then
+    id = "open"
+  end
   filter = id
-  MarkFilters()
+  if opts.resetScroll then
+    scrollY = 0
+  end
   SaveUiSnap()
-  UI.RefreshWorkshopBoard()
+  if not opts.skipRefresh then
+    UI.RefreshWorkshopBoard()
+  end
+end
+
+function UI.SetWorkshopFilter(id, opts)
+  SetFilter(id, opts)
+end
+
+function UI.GetWorkshopFilter()
+  return filter
+end
+
+function UI.GetWorkshopScrollY()
+  if B.listScroll and B.listScroll.GetVerticalScroll then
+    return B.listScroll:GetVerticalScroll() or scrollY or 0
+  end
+  return scrollY or 0
+end
+
+function UI.SetWorkshopScrollY(y)
+  scrollY = tonumber(y) or 0
+  if B.listScroll and B.listScroll.SetVerticalScroll then
+    B.listScroll:SetVerticalScroll(scrollY)
+  end
+end
+
+function UI.LoadWorkshopUiSnap()
+  LoadUiSnap()
 end
 
 local function BuildBoardDisplay(list)
@@ -1339,27 +1379,40 @@ local function PaintRowBg(tex, r, g, b, a)
   tex:SetVertexColor(r, g, b, a or 1)
 end
 
+local function ResetBoardRow(row)
+  if not row then return end
+  row.entryId = nil
+  row.isSection = nil
+  row._amFullTitle = nil
+  row:EnableMouse(false)
+  row:SetScript("OnEnter", nil)
+  row:SetScript("OnLeave", nil)
+  HideBoardIcons(row)
+  if row.statusFS then row.statusFS:SetText("") end
+  if row.titleFS then row.titleFS:SetText("") end
+  if row.metaFS then row.metaFS:SetText("") end
+  if T and T.ApplyRowChrome then
+    T.ApplyRowChrome(row, row._amRowIndex or 0, false)
+  elseif row.bg then
+    PaintRowBg(row.bg, 0.05, 0.06, 0.05, 0.35)
+  end
+end
+
 function F.PaintBoardRow(row, e)
+  ResetBoardRow(row)
   if e and e._section then
-    row.entryId = nil
     row.isSection = true
     row:EnableMouse(false)
     PaintRowBg(row.bg, 0.08, 0.09, 0.08, 0.55)
-    HideBoardIcons(row)
-    row.statusFS:SetText("")
     row.titleFS:ClearAllPoints()
     row.titleFS:SetPoint("LEFT", 8, 0)
-    row.titleFS:SetWidth(LY.LIST_W - 16)
+    row.titleFS:SetWidth(math.max(40, (LY.LIST_W or 462) - 16))
     row.titleFS:SetText(e._section == "raid" and U.L("WORKSHOP_SECTION_RAID") or U.L("WORKSHOP_SECTION_NORMAL"))
-    row.metaFS:SetText("")
+    if T and T.SetTextColor then T.SetTextColor(row.titleFS, T.GOLD or T.WARM) end
     row:Show()
     return
   end
   if not e then
-    row.entryId = nil
-    row.isSection = nil
-    row:EnableMouse(false)
-    HideBoardIcons(row)
     row:Hide()
     return
   end
@@ -1372,8 +1425,9 @@ function F.PaintBoardRow(row, e)
   else
     PaintRowBg(row.bg, selected and 0.12 or 0.05, selected and 0.28 or 0.06, selected and 0.16 or 0.05, selected and 0.85 or 0.35)
   end
+  local listW = LY.LIST_W or 462
   local iconW = F.PaintBoardIcons(row, e, B._itemProfById)
-  local textW = LY.LIST_W - iconW - 12 - LY.STATUS_COL_W - 10
+  local textW = listW - iconW - 12 - LY.STATUS_COL_W - 10
   if textW < 80 then textW = 80 end
   row.titleFS:ClearAllPoints()
   row.titleFS:SetPoint("TOPLEFT", row, "TOPLEFT", iconW + 6, -4)
@@ -1383,8 +1437,10 @@ function F.PaintBoardRow(row, e)
   row.metaFS:SetWidth(textW)
   row.statusFS:SetWidth(LY.STATUS_COL_W)
   local badge = F.EntryKindBadge(e)
+  local fullTitle = F.DisplayTitle(e)
+  row._amFullTitle = fullTitle
   local titleBytes = math.max(24, math.floor(textW * 0.7))
-  local title = Trunc(F.DisplayTitle(e), titleBytes)
+  local title = Trunc(fullTitle, titleBytes)
   row.titleFS:SetText(badge .. " " .. title)
   if T and T.SetTextColor then
     T.SetTextColor(row.titleFS, T.GOLD or T.WARM)
@@ -1393,6 +1449,18 @@ function F.PaintBoardRow(row, e)
   end
   row.metaFS:SetText(Trunc(F.BoardContext(e), math.max(24, math.floor(textW * 0.85))))
   row.statusFS:SetText(F.EntryStatus(e))
+  row:SetScript("OnEnter", function(self)
+    if T and T.RowHoverEnter then T.RowHoverEnter(self) end
+    if self._amFullTitle and GameTooltip then
+      GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+      GameTooltip:SetText(self._amFullTitle, 1, 1, 1, 1, true)
+      GameTooltip:Show()
+    end
+  end)
+  row:SetScript("OnLeave", function(self)
+    if T and T.RowHoverLeave then T.RowHoverLeave(self) end
+    if GameTooltip_Hide then GameTooltip_Hide() end
+  end)
   row:Show()
 end
 
@@ -1443,47 +1511,107 @@ local function EnsureBoardRow(i)
   return row
 end
 
+local function BoardListWidth()
+  local host = B.listScroll or B.listChrome or B.host
+  local w = host and host.GetWidth and host:GetWidth() or 0
+  local sb = (T and T.SCROLLBAR_W) or 24
+  local inset = (T and T.INSET) or 8
+  if w and w > 80 then
+    return math.max(120, w - sb - inset)
+  end
+  return LY.LIST_W or 462
+end
+
+local function PaintBoardVisible()
+  local display = boardDisplay or {}
+  local n = #display
+  local contentH = (RLV and RLV.ContentHeight and RLV.ContentHeight(n, LY.ROW_H))
+      or math.max(n, 1) * LY.ROW_H
+  if B.listChild then
+    B.listChild:SetWidth(LY.LIST_W)
+    B.listChild:SetHeight(contentH)
+  end
+  if B.listScroll and B.listScroll.GetVerticalScroll then
+    scrollY = B.listScroll:GetVerticalScroll() or scrollY or 0
+  end
+  local viewH = (B.listScroll and B.listScroll.GetHeight and B.listScroll:GetHeight()) or (LY.NUM_ROWS * LY.ROW_H)
+  local maxY = math.max(0, contentH - viewH)
+  if B.listScroll and B.listScroll.GetVerticalScrollRange then
+    local range = B.listScroll:GetVerticalScrollRange()
+    if range and range > 0 then maxY = range end
+  end
+  if scrollY < 0 then scrollY = 0 end
+  if scrollY > maxY then scrollY = maxY end
+  if B.listScroll and B.listScroll.SetVerticalScroll then
+    local cur = B.listScroll:GetVerticalScroll() or 0
+    if math.abs(cur - scrollY) > 0.5 then
+      B.listScroll:SetVerticalScroll(scrollY)
+    end
+  end
+  local first = 1
+  if RLV and RLV.FirstVisibleIndex then
+    first = RLV.FirstVisibleIndex(scrollY, LY.ROW_H, n)
+  else
+    first = math.floor((scrollY or 0) / LY.ROW_H) + 1
+  end
+  if first < 1 then first = 1 end
+  for i = 1, LY.NUM_ROWS do
+    local row = EnsureBoardRow(i)
+    local idx = first + i - 1
+    if row then
+      row:ClearAllPoints()
+      row:SetPoint("TOPLEFT", 0, -((idx - 1) * LY.ROW_H))
+      row:SetPoint("TOPRIGHT", 0, -((idx - 1) * LY.ROW_H))
+      row:SetHeight(LY.ROW_H - 2)
+      if idx <= n then
+        F.PaintBoardRow(row, display[idx])
+      else
+        ResetBoardRow(row)
+        row:Hide()
+      end
+    end
+  end
+end
+
 function UI.RefreshWorkshopBoard()
   if not B.listChrome or not B.listChrome:IsShown() then return end
   MarkFilters()
+  LY.LIST_W = BoardListWidth()
+  if B.listTitle then
+    local titleKey = "WORKSHOP_NAV_MATCHING"
+    if filter == "all" then titleKey = "WORKSHOP_NAV_ALL_OPEN"
+    elseif filter == "mine" then titleKey = "WORKSHOP_NAV_MINE"
+    elseif filter == "done" then titleKey = "WORKSHOP_NAV_ARCHIVE"
+    end
+    B.listTitle:SetText(U.L(titleKey))
+  end
   local ws = Bag()
   B._itemProfById = BuildItemProfMap()
   local list = WL.List(ws, filter, PlayerKey(), U.WallTime and U.WallTime() or 0, {
     viewerProfs = ViewerProfKeys(),
     itemProfById = B._itemProfById,
   })
-  local display = BuildBoardDisplay(list)
+  boardDisplay = BuildBoardDisplay(list)
   if B.emptyText then
     if #list == 0 then
       B.emptyText:Show()
-      B.emptyText:SetText(U.L("WORKSHOP_EMPTY"))
+      if filter == "open" then
+        B.emptyText:SetText(U.L("WORKSHOP_EMPTY_OPEN_HINT"))
+      else
+        B.emptyText:SetText(U.L("WORKSHOP_EMPTY"))
+      end
     else
       B.emptyText:Hide()
     end
   end
-  local n = #display
-  -- Grow row pool past the initial 40 so every listed job (up to MAX_ENTRIES) is reachable.
-  local maxRows = math.max(LY.NUM_ROWS, math.min(n, (WL.MAX_ENTRIES or 200) + 8))
-  if B.listChild then
-    B.listChild:SetHeight(math.max(LY.ROW_H, n * LY.ROW_H))
-  end
-  for i = 1, maxRows do
-    local row = EnsureBoardRow(i)
-    if row then
-      row:ClearAllPoints()
-      row:SetPoint("TOPLEFT", 0, -((i - 1) * LY.ROW_H))
-      row:SetPoint("TOPRIGHT", 0, -((i - 1) * LY.ROW_H))
-      if i <= n then
-        F.PaintBoardRow(row, display[i])
-      else
-        row:Hide()
-        row.entryId = nil
-      end
+  if B.emptyAllBtn then
+    if #list == 0 and filter == "open" then
+      B.emptyAllBtn:Show()
+    else
+      B.emptyAllBtn:Hide()
     end
   end
-  if B.listScroll and B.listScroll.SetVerticalScroll then
-    B.listScroll:SetVerticalScroll(scrollY or 0)
-  end
+  PaintBoardVisible()
 end
 
 function F.ActionGroupWidth()
@@ -1806,7 +1934,10 @@ function UI.RefreshWorkshopDetail()
         end
       end
     elseif e.dueAt and tonumber(e.dueAt) > 0 then
-      topLines[#topLines + 1] = string.format(U.L("WORKSHOP_DUE"), tostring(e.dueAt))
+      do
+        local dueTxt = F.DueDisplay(e.dueAt)
+        if dueTxt then topLines[#topLines + 1] = dueTxt end
+      end
       if mine then topLines[#topLines + 1] = U.L("WORKSHOP_SIGNED_UP") end
     else
       topLines[#topLines + 1] = U.L("WORKSHOP_UNTIL_FURTHER")
@@ -1883,8 +2014,15 @@ function UI.RefreshWorkshopDetail()
   end
 end
 
-local function CollectFormItems()
-  local items = {}
+local function PublishLabelKey(preset)
+  if preset == "enchant" then return "WORKSHOP_PUBLISH_ENCHANT" end
+  if preset == "raid" then return "WORKSHOP_PUBLISH_RAID" end
+  if preset == "standing" then return "WORKSHOP_PUBLISH_STANDING" end
+  return "WORKSHOP_PUBLISH_ITEM"
+end
+
+local function CollectFormItemRows()
+  local rows = {}
   for i = 1, C.lineCount or 0 do
     local row = C.itemRows[i]
     if row then
@@ -1892,30 +2030,147 @@ local function CollectFormItems()
       if not WIS.IsValidItemId(id) then
         id = WIS.ParseItemId(row.itemBox and row.itemBox:GetText() or "")
       end
-      local qty = tonumber(row.qtyBox and row.qtyBox:GetText())
-      if WIS.IsValidItemId(id) and qty and qty >= 1 then
-        items[#items + 1] = { itemId = id, targetQty = math.floor(qty) }
-      end
+      local text = row.itemBox and row.itemBox:GetText() or ""
+      local qtyText = row.qtyBox and row.qtyBox:GetText() or ""
+      local qty = WL.ParseCreateQty and WL.ParseCreateQty(qtyText) or tonumber(qtyText)
+      rows[#rows + 1] = { itemId = id, qty = qty, text = text }
     end
   end
-  return items
+  return rows
 end
 
-local function HasValidItemLines()
-  return #CollectFormItems() > 0
+local function CollectFormItems()
+  local rows = CollectFormItemRows()
+  if not WL.ValidateCreateItemRows then
+    local items = {}
+    for i = 1, #rows do
+      local r = rows[i]
+      if WIS.IsValidItemId(r.itemId) and WL.IsValidCreateQty and WL.IsValidCreateQty(r.qty) then
+        items[#items + 1] = { itemId = r.itemId, targetQty = r.qty }
+      end
+    end
+    return items
+  end
+  local items = WL.ValidateCreateItemRows(rows)
+  return items or {}
+end
+
+local function ValidateFormItems()
+  if not WL.ValidateCreateItemRows then
+    local items = CollectFormItems()
+    if #items == 0 then return nil, "need_items" end
+    return items, nil
+  end
+  return WL.ValidateCreateItemRows(CollectFormItemRows())
+end
+
+local function CreateTitleText()
+  local title = ""
+  if C.titleBox and C.titleBox.GetText then
+    title = C.titleBox:GetText() or ""
+  end
+  if WL.CleanText then title = WL.CleanText(title, WL.MAX_TITLE) or title end
+  return title
+end
+
+local function CreateFormHint()
+  local preset = C.preset or "item"
+  if (preset == "raid" or preset == "standing") and not CanShowRaidControls() then
+    return U.L("WORKSHOP_CREATE_NEED_OFFICER")
+  end
+  if preset == "item" or preset == "raid" then
+    local items, err = ValidateFormItems()
+    if not items then
+      if err == "need_item" then return U.L("WORKSHOP_CREATE_HINT_NEED_ITEM") end
+      if err == "need_qty" then return U.L("WORKSHOP_CREATE_HINT_NEED_QTY") end
+      if err == "qty_overflow" then return U.L("WORKSHOP_CREATE_HINT_QTY_OVERFLOW") end
+      return U.L("WORKSHOP_PRESET_NEED_ITEMS")
+    end
+    if preset == "raid" and CreateTitleText() == "" then
+      return U.L("WORKSHOP_NEED_TITLE")
+    end
+    local n = #items
+    return string.format(U.L("WORKSHOP_CREATE_SUMMARY_ITEMS"), n)
+  end
+  if CreateTitleText() == "" then
+    return U.L("WORKSHOP_NEED_TITLE")
+  end
+  if preset == "enchant" and C.dueMode == "schedule" then
+    local d = C.dueDateBox and C.dueDateBox:GetText() or ""
+    local t = C.dueTimeBox and C.dueTimeBox:GetText() or ""
+    if d == "" and t == "" then
+      return U.L("WORKSHOP_CREATE_HINT_DUE")
+    end
+    local unix, err = WL.ParseLocalDateTime and WL.ParseLocalDateTime(d, t) or nil, "invalid"
+    if not unix then
+      return U.L("WORKSHOP_CREATE_HINT_DUE")
+    end
+  end
+  return U.L("WORKSHOP_CREATE_SUMMARY_READY")
+end
+
+local function CreateFormCanPublish()
+  local preset = C.preset or "item"
+  if (preset == "raid" or preset == "standing") and not CanShowRaidControls() then
+    return false
+  end
+  if preset == "item" then
+    local items = ValidateFormItems()
+    return items ~= nil
+  end
+  if CreateTitleText() == "" then return false end
+  if preset == "raid" then
+    local items = ValidateFormItems()
+    return items ~= nil
+  end
+  if preset == "enchant" and C.dueMode == "schedule" then
+    local d = C.dueDateBox and C.dueDateBox:GetText() or ""
+    local t = C.dueTimeBox and C.dueTimeBox:GetText() or ""
+    local unix = WL.ParseLocalDateTime and select(1, WL.ParseLocalDateTime(d, t))
+    if not unix then return false end
+  end
+  return true
+end
+
+function F.UpdatePublishEnabled()
+  if not C.submit then return end
+  local ok = CreateFormCanPublish()
+  if ok then C.submit:Enable() else C.submit:Disable() end
+  if C.summaryFS then
+    C.summaryFS:SetText(CreateFormHint() or "")
+    if T and T.SetTextColor then
+      T.SetTextColor(C.summaryFS, ok and T.MUTED or T.DANGER)
+    end
+  end
+  if C.submit then
+    C.submit:SetText(U.L(PublishLabelKey(C.preset or "item")))
+  end
 end
 
 local function UpdateMethodButtons()
   local showItems = C.preset == "item" or C.preset == "raid"
-  local showDel = showItems and HasValidItemLines()
-  if C.methodLbl then if showDel then C.methodLbl:Show() else C.methodLbl:Hide() end end
-  if C.methodBtn then
-    if showDel then C.methodBtn:Show() else C.methodBtn:Hide() end
-    C.methodBtn:SetText(MethodLabel(C.method))
+  if C.methodRow then
+    if showItems then C.methodRow:Show() else C.methodRow:Hide() end
+  end
+  if C.methodLbl then
+    if showItems then C.methodLbl:Show() else C.methodLbl:Hide() end
+  end
+  local methods = { "mail", "guildbank", "manual" }
+  for i = 1, #methods do
+    local m = methods[i]
+    local cb = C.methodRadios and C.methodRadios[m]
+    if cb then
+      if showItems then cb:Show() else cb:Hide() end
+      cb:SetChecked(C.method == m)
+    end
+    local lbl = C.methodRadioLbls and C.methodRadioLbls[m]
+    if lbl then
+      if showItems then lbl:Show() else lbl:Hide() end
+    end
   end
   if C.tabBtn then
     C.tabBtn:SetText(BankTabName(C.tabIndex))
-    if showDel and C.method == "guildbank" then
+    if showItems and C.method == "guildbank" then
       C.tabBtn:Show()
       if C.tabLbl then C.tabLbl:Show() end
     else
@@ -1923,6 +2178,7 @@ local function UpdateMethodButtons()
       if C.tabLbl then C.tabLbl:Hide() end
     end
   end
+  F.UpdatePublishEnabled()
 end
 
 local function MarkCreatePresets()
@@ -1935,123 +2191,455 @@ local function MarkCreatePresets()
   end
 end
 
-local function LayoutItemRows()
-  local inset = T and T.INSET or 8
-  local showItems = C.preset == "item" or C.preset == "raid"
-  local showDue = C.preset == "enchant"
-  local showStanding = C.preset == "standing"
+local function CreateInnerWidth()
+  local w = C.frame and C.frame.GetWidth and C.frame:GetWidth() or 0
+  local inset = (T and T.INSET) or 8
+  if w and w > 120 then return math.max(200, w - 2 * inset) end
+  return 600
+end
+
+local function LayoutCreateItemRow(row, rowW)
+  if not row then return end
+  local gap = (T and T.ELEM_GAP) or 6
+  local iconW = LY.CREATE_ICON_W
+  local qtyW = LY.CREATE_QTY_W
+  local qtyBtnW = LY.CREATE_QTY_BTN_W or 22
+  local remW = LY.CREATE_REMOVE_W
+  row:SetHeight(ITEM_ROW_H)
+  row:SetWidth(rowW)
+  local qtyBlock = qtyBtnW + 2 + qtyW + 2 + qtyBtnW
+  local right = qtyBlock + gap + remW
+  local boxW = math.max(80, rowW - iconW - gap - right - 4)
+  if row.icon then
+    row.icon:ClearAllPoints()
+    row.icon:SetSize(iconW, iconW)
+    row.icon:SetPoint("LEFT", 0, 0)
+  end
+  if row.itemBox then
+    row.itemBox:ClearAllPoints()
+    row.itemBox:SetPoint("LEFT", row.icon, "RIGHT", gap, 0)
+    row.itemBox:SetWidth(boxW)
+  end
+  if row.qtyMinus then
+    row.qtyMinus:ClearAllPoints()
+    row.qtyMinus:SetPoint("LEFT", row.itemBox, "RIGHT", gap, 0)
+  end
+  if row.qtyBox then
+    row.qtyBox:ClearAllPoints()
+    row.qtyBox:SetPoint("LEFT", row.qtyMinus or row.itemBox, "RIGHT", 2, 0)
+    row.qtyBox:SetWidth(qtyW)
+  end
+  if row.qtyPlus then
+    row.qtyPlus:ClearAllPoints()
+    row.qtyPlus:SetPoint("LEFT", row.qtyBox, "RIGHT", 2, 0)
+  end
+  if row.removeBtn then
+    row.removeBtn:ClearAllPoints()
+    row.removeBtn:SetPoint("LEFT", row.qtyPlus or row.qtyBox, "RIGHT", 4, 0)
+  end
+end
+
+--- Progressive create layout: header cancel + presets + body + fixed footer publish.
+function F.LayoutCreateForm()
+  if not C.frame then return end
+  local inset = (T and T.INSET) or 8
+  local gap = (T and T.GAP) or 16
+  local elem = (T and T.ELEM_GAP) or 6
+  local btnH = (T and T.BTN_H) or 22
+  local labelW = LY.CREATE_LABEL_W
+  local iconW = LY.CREATE_ICON_W
+  local qtyW = LY.CREATE_QTY_W
+  local qtyBtnW = LY.CREATE_QTY_BTN_W or 22
+  local remW = LY.CREATE_REMOVE_W
+  local footerH = LY.CREATE_FOOTER_H or 36
+  local innerW = CreateInnerWidth()
+  local frameH = (C.frame.GetHeight and C.frame:GetHeight()) or 400
+  local preset = C.preset or "item"
+  local showTitle = (preset == "standing" or preset == "enchant" or preset == "raid")
+  local showKind = (preset == "item")
+  local showItems = (preset == "item" or preset == "raid")
+  local showDue = (preset == "enchant")
+  local showStanding = (preset == "standing")
+
   if C.raidCb then
     C.raidCb:Hide()
-    C.raidCb:SetChecked(C.preset == "raid")
+    C.raidCb:SetChecked(preset == "raid")
   end
   if C.raidLbl then C.raidLbl:Hide() end
 
-  -- Title + kind stay under presets; item/due/symbol block below kind row.
-  local hdrY = -114
-  local y = -132
-  if C.symbolLbl then
-    if showStanding then
-      C.symbolLbl:ClearAllPoints()
-      C.symbolLbl:SetPoint("TOPLEFT", C.frame, "TOPLEFT", inset, hdrY)
-      C.symbolLbl:Show()
-    else
-      C.symbolLbl:Hide()
-    end
+  if C.titleFS then
+    C.titleFS:ClearAllPoints()
+    C.titleFS:SetPoint("TOPLEFT", inset, -4)
+    C.titleFS:SetText(U.L("WORKSHOP_CREATE_TITLE"))
+    if T and T.SetTextColor then T.SetTextColor(C.titleFS, T.GOLD) end
   end
-  if C.symbolBtns then
-    for i = 1, #C.symbolBtns do
-      local btn = C.symbolBtns[i]
-      if btn then
-        if showStanding then
-          btn:ClearAllPoints()
-          btn:SetPoint("TOPLEFT", C.frame, "TOPLEFT", inset + 90 + (i - 1) * 26, hdrY + 2)
-          btn:Show()
-        else
-          btn:Hide()
-        end
-      end
-    end
-    if showStanding then MarkStandingSymbols() end
+  if C.cancel then
+    C.cancel:ClearAllPoints()
+    C.cancel:SetSize(100, btnH)
+    C.cancel:SetPoint("TOPRIGHT", -inset, -4)
+    C.cancel:SetText(U.L("WORKSHOP_BACK"))
   end
-  if C.dueLbl and C.dueBox then
-    if showDue then
-      C.dueLbl:ClearAllPoints()
-      C.dueLbl:SetPoint("TOPLEFT", C.frame, "TOPLEFT", inset, hdrY)
-      C.dueLbl:Show()
-      C.dueBox:ClearAllPoints()
-      C.dueBox:SetPoint("TOPLEFT", C.frame, "TOPLEFT", inset + 140, hdrY + 2)
-      C.dueBox:Show()
-    else
-      C.dueLbl:Hide()
-      C.dueBox:Hide()
-      C.dueBox:SetText("")
-    end
+  if C.footer then
+    C.footer:ClearAllPoints()
+    C.footer:SetPoint("BOTTOMLEFT", inset, 2)
+    C.footer:SetPoint("BOTTOMRIGHT", -inset, 2)
+    C.footer:SetHeight(footerH)
+    C.footer:Show()
   end
-  if C.itemsHdr then
-    C.itemsHdr:ClearAllPoints()
-    C.itemsHdr:SetPoint("TOPLEFT", C.frame, "TOPLEFT", inset, hdrY)
-    if showItems then C.itemsHdr:Show() else C.itemsHdr:Hide() end
-  end
-  if C.qtyHdr then
-    C.qtyHdr:ClearAllPoints()
-    C.qtyHdr:SetPoint("TOPLEFT", C.frame, "TOPLEFT", inset + QTY_COL_X, hdrY)
-    if showItems then C.qtyHdr:Show() else C.qtyHdr:Hide() end
-  end
-  for i = 1, MAX_ITEM_ROWS do
-    local row = C.itemRows[i]
-    if row then
-      if showItems and i <= C.lineCount then
-        row:Show()
-        row:ClearAllPoints()
-        row:SetPoint("TOPLEFT", C.frame, "TOPLEFT", inset, y - (i - 1) * ITEM_ROW_H)
-        if row.removeBtn then
-          if C.lineCount > 1 then row.removeBtn:Show() else row.removeBtn:Hide() end
-        end
-      else
-        row:Hide()
-      end
-    end
-  end
-  local after
-  if showItems then
-    after = y - C.lineCount * ITEM_ROW_H - 4
-  elseif showDue or showStanding then
-    after = hdrY - 28
-  else
-    after = hdrY - 8
-  end
-  if C.addItemBtn then
-    C.addItemBtn:ClearAllPoints()
-    C.addItemBtn:SetPoint("TOPLEFT", C.frame, "TOPLEFT", inset + 90, after)
-    if showItems and C.lineCount < MAX_ITEM_ROWS then
-      C.addItemBtn:Show()
-    else
-      C.addItemBtn:Hide()
-    end
-  end
-  local delY = after - 28
-  if C.methodLbl then
-    C.methodLbl:ClearAllPoints()
-    C.methodLbl:SetPoint("TOPLEFT", C.frame, "TOPLEFT", inset, delY)
-  end
-  if C.methodBtn then
-    C.methodBtn:ClearAllPoints()
-    C.methodBtn:SetPoint("TOPLEFT", C.frame, "TOPLEFT", inset + 90, delY + 2)
-  end
-  if C.tabLbl then
-    C.tabLbl:ClearAllPoints()
-    C.tabLbl:SetPoint("TOPLEFT", C.frame, "TOPLEFT", inset, delY - 28)
-  end
-  if C.tabBtn then
-    C.tabBtn:ClearAllPoints()
-    C.tabBtn:SetPoint("TOPLEFT", C.frame, "TOPLEFT", inset + 90, delY - 26)
+  if C.footerDiv then
+    C.footerDiv:ClearAllPoints()
+    C.footerDiv:SetPoint("BOTTOMLEFT", inset, footerH + 2)
+    C.footerDiv:SetPoint("BOTTOMRIGHT", -inset, footerH + 2)
+    C.footerDiv:SetHeight(1)
+    C.footerDiv:Show()
   end
   if C.submit then
     C.submit:ClearAllPoints()
-    C.submit:SetPoint("TOPLEFT", C.frame, "TOPLEFT", inset, delY - 56)
+    C.submit:SetSize(130, btnH)
+    C.submit:SetPoint("BOTTOMRIGHT", -inset, 6)
+    if T and T.StylePrimaryButton then T.StylePrimaryButton(C.submit) end
   end
+  if C.summaryFS then
+    C.summaryFS:ClearAllPoints()
+    C.summaryFS:SetPoint("BOTTOMLEFT", inset, 10)
+    C.summaryFS:SetPoint("RIGHT", C.submit, "LEFT", -elem, 0)
+    C.summaryFS:Show()
+  end
+
+  local presetY = -(4 + btnH + elem)
+  local pprev
+  local presetOrder = { "item", "enchant", "raid", "standing" }
+  for i = 1, #presetOrder do
+    local btn = C.presetBtns[presetOrder[i]]
+    if btn and btn.IsShown and btn:IsShown() then
+      btn:ClearAllPoints()
+      btn:SetHeight(btnH)
+      if pprev then
+        btn:SetPoint("LEFT", pprev, "RIGHT", elem, 0)
+      else
+        btn:SetPoint("TOPLEFT", inset, presetY)
+      end
+      pprev = btn
+    end
+  end
+
+  local y = presetY - btnH - gap
+  local fieldW = math.max(120, innerW - labelW - elem)
+
+  if showKind then
+    if C.kindLbl then C.kindLbl:Hide() end
+    if C.kindHelp then
+      C.kindHelp:ClearAllPoints()
+      C.kindHelp:SetPoint("TOPLEFT", inset, y + 2)
+      C.kindHelp:Show()
+    end
+    if C.kindHelpLbl then
+      C.kindHelpLbl:ClearAllPoints()
+      C.kindHelpLbl:SetPoint("LEFT", C.kindHelp, "RIGHT", 2, 0)
+      C.kindHelpLbl:Show()
+    end
+    if C.kindOffer then
+      C.kindOffer:ClearAllPoints()
+      C.kindOffer:SetPoint("LEFT", C.kindHelpLbl, "RIGHT", 16, 0)
+      C.kindOffer:Show()
+    end
+    if C.kindOfferLbl then
+      C.kindOfferLbl:ClearAllPoints()
+      C.kindOfferLbl:SetPoint("LEFT", C.kindOffer, "RIGHT", 2, 0)
+      C.kindOfferLbl:Show()
+    end
+    y = y - 28
+  else
+    if C.kindLbl then C.kindLbl:Hide() end
+    if C.kindHelp then C.kindHelp:Hide() end
+    if C.kindHelpLbl then C.kindHelpLbl:Hide() end
+    if C.kindOffer then C.kindOffer:Hide() end
+    if C.kindOfferLbl then C.kindOfferLbl:Hide() end
+  end
+
+  if showTitle then
+    if C.titleLbl then
+      C.titleLbl:ClearAllPoints()
+      C.titleLbl:SetPoint("TOPLEFT", inset, y)
+      C.titleLbl:SetText(preset == "enchant" and U.L("WORKSHOP_FIELD_ENCHANT") or U.L("WORKSHOP_FIELD_TITLE"))
+      C.titleLbl:Show()
+    end
+    if C.titleBox then
+      C.titleBox:ClearAllPoints()
+      C.titleBox:SetPoint("TOPLEFT", inset + labelW, y + 2)
+      local tw = fieldW
+      if preset == "enchant" and C.enchantPickBtn then
+        tw = math.max(100, fieldW - 100 - elem)
+      end
+      C.titleBox:SetWidth(tw)
+      C.titleBox:Show()
+    end
+    if C.enchantPickBtn then
+      if preset == "enchant" then
+        C.enchantPickBtn:ClearAllPoints()
+        C.enchantPickBtn:SetPoint("LEFT", C.titleBox, "RIGHT", elem, 0)
+        C.enchantPickBtn:SetSize(100, btnH)
+        C.enchantPickBtn:Show()
+      else
+        C.enchantPickBtn:Hide()
+      end
+    end
+    y = y - 28
+  else
+    if C.titleLbl then C.titleLbl:Hide() end
+    if C.titleBox then C.titleBox:Hide() end
+    if C.enchantPickBtn then C.enchantPickBtn:Hide() end
+  end
+
+  if showDue then
+    if C.dueLbl then
+      C.dueLbl:ClearAllPoints()
+      C.dueLbl:SetPoint("TOPLEFT", inset, y)
+      C.dueLbl:SetText(U.L("WORKSHOP_FIELD_DUE"))
+      C.dueLbl:Show()
+    end
+    if C.dueNone then
+      C.dueNone:ClearAllPoints()
+      C.dueNone:SetPoint("TOPLEFT", inset + labelW, y + 2)
+      C.dueNone:Show()
+      C.dueNone:SetChecked(C.dueMode ~= "schedule")
+    end
+    if C.dueNoneLbl then
+      C.dueNoneLbl:ClearAllPoints()
+      C.dueNoneLbl:SetPoint("LEFT", C.dueNone, "RIGHT", 2, 0)
+      C.dueNoneLbl:Show()
+    end
+    if C.dueSched then
+      C.dueSched:ClearAllPoints()
+      C.dueSched:SetPoint("LEFT", C.dueNoneLbl, "RIGHT", 12, 0)
+      C.dueSched:Show()
+      C.dueSched:SetChecked(C.dueMode == "schedule")
+    end
+    if C.dueSchedLbl then
+      C.dueSchedLbl:ClearAllPoints()
+      C.dueSchedLbl:SetPoint("LEFT", C.dueSched, "RIGHT", 2, 0)
+      C.dueSchedLbl:Show()
+    end
+    y = y - 26
+    local showSchedule = (C.dueMode == "schedule")
+    if C.dueDateBox then
+      if showSchedule then
+        C.dueDateBox:ClearAllPoints()
+        C.dueDateBox:SetPoint("TOPLEFT", inset + labelW, y + 2)
+        C.dueDateBox:SetWidth(100)
+        C.dueDateBox:Show()
+      else
+        C.dueDateBox:Hide()
+      end
+    end
+    if C.dueTimeBox then
+      if showSchedule then
+        C.dueTimeBox:ClearAllPoints()
+        C.dueTimeBox:SetPoint("LEFT", C.dueDateBox, "RIGHT", 8, 0)
+        C.dueTimeBox:SetWidth(60)
+        C.dueTimeBox:Show()
+      else
+        C.dueTimeBox:Hide()
+      end
+    end
+    if C.dueHintFS then
+      if showSchedule then
+        C.dueHintFS:ClearAllPoints()
+        C.dueHintFS:SetPoint("LEFT", C.dueTimeBox, "RIGHT", 8, 0)
+        C.dueHintFS:SetText(U.L("WORKSHOP_DUE_TZ_HINT"))
+        C.dueHintFS:Show()
+      else
+        C.dueHintFS:Hide()
+      end
+    end
+    if C.dueBox then C.dueBox:Hide() end
+    y = y - (showSchedule and 28 or 4)
+  else
+    if C.dueLbl then C.dueLbl:Hide() end
+    if C.dueNone then C.dueNone:Hide() end
+    if C.dueNoneLbl then C.dueNoneLbl:Hide() end
+    if C.dueSched then C.dueSched:Hide() end
+    if C.dueSchedLbl then C.dueSchedLbl:Hide() end
+    if C.dueDateBox then C.dueDateBox:Hide() end
+    if C.dueTimeBox then C.dueTimeBox:Hide() end
+    if C.dueHintFS then C.dueHintFS:Hide() end
+    if C.dueBox then C.dueBox:Hide() end
+  end
+
+  if showStanding then
+    if C.symbolLbl then
+      C.symbolLbl:ClearAllPoints()
+      C.symbolLbl:SetPoint("TOPLEFT", inset, y)
+      C.symbolLbl:Show()
+    end
+    local iconSz = 28
+    local perRow = math.max(1, math.floor((innerW - labelW) / (iconSz + 4)))
+    if C.symbolBtns then
+      for i = 1, #C.symbolBtns do
+        local btn = C.symbolBtns[i]
+        if btn then
+          local col = (i - 1) % perRow
+          local rowIdx = math.floor((i - 1) / perRow)
+          btn:SetSize(iconSz, iconSz)
+          btn:ClearAllPoints()
+          btn:SetPoint("TOPLEFT", inset + labelW + col * (iconSz + 4), y + 2 - rowIdx * (iconSz + 4))
+          btn:Show()
+        end
+      end
+      MarkStandingSymbols()
+    end
+    if C.symbolNameFS then
+      C.symbolNameFS:ClearAllPoints()
+      local rows = math.ceil((#(C.symbolBtns or {}) ) / perRow)
+      C.symbolNameFS:SetPoint("TOPLEFT", inset + labelW, y + 2 - rows * (iconSz + 4) - 2)
+      C.symbolNameFS:Show()
+    end
+    local rows = math.ceil((#(C.symbolBtns or {}) ) / math.max(1, perRow))
+    y = y - rows * (28 + 4) - 18
+  else
+    if C.symbolLbl then C.symbolLbl:Hide() end
+    if C.symbolNameFS then C.symbolNameFS:Hide() end
+    if C.symbolBtns then
+      for i = 1, #C.symbolBtns do
+        if C.symbolBtns[i] then C.symbolBtns[i]:Hide() end
+      end
+    end
+  end
+
+  local qtyBlock = (LY.CREATE_QTY_BTN_W or 22) + 2 + qtyW + 2 + (LY.CREATE_QTY_BTN_W or 22)
+  local qtyColX = iconW + elem + math.max(80, innerW - iconW - elem - qtyBlock - elem - remW - 4) + elem
+  if showItems then
+    if C.itemsHdr then
+      C.itemsHdr:ClearAllPoints()
+      C.itemsHdr:SetPoint("TOPLEFT", inset, y)
+      C.itemsHdr:Show()
+    end
+    if C.itemsCountFS then
+      C.itemsCountFS:ClearAllPoints()
+      C.itemsCountFS:SetPoint("LEFT", C.itemsHdr, "RIGHT", 8, 0)
+      C.itemsCountFS:SetText(string.format("%d/%d", C.lineCount or 1, MAX_ITEM_ROWS))
+      C.itemsCountFS:Show()
+    end
+    if C.qtyHdr then
+      C.qtyHdr:ClearAllPoints()
+      C.qtyHdr:SetPoint("TOPLEFT", inset + qtyColX, y)
+      C.qtyHdr:Show()
+    end
+    y = y - 18
+
+    local deliveryH = LY.CREATE_DELIVERY_H or 28
+    local bottomReserve = footerH + deliveryH + btnH + gap + inset + 8
+    local avail = math.max(ITEM_ROW_H, frameH + y - bottomReserve)
+    local fit = math.max(1, math.floor(avail / ITEM_ROW_H))
+    local target = LY.CREATE_TARGET_ROWS or 4
+    if preset == "raid" then target = math.max(2, target - 1) end
+    local viewRows = math.min(C.lineCount, math.max(1, math.min(fit, math.max(target, C.lineCount))))
+    if fit < C.lineCount then
+      viewRows = fit
+    else
+      viewRows = math.min(C.lineCount, math.max(math.min(target, fit), 1))
+      if C.lineCount <= fit then viewRows = C.lineCount end
+    end
+    local scrollH = math.max(ITEM_ROW_H, viewRows * ITEM_ROW_H)
+    if C.itemsScroll then
+      C.itemsScroll:ClearAllPoints()
+      C.itemsScroll:SetPoint("TOPLEFT", inset, y)
+      C.itemsScroll:SetSize(innerW + 4, scrollH)
+      C.itemsScroll:Show()
+    end
+    if C.itemsChild then
+      C.itemsChild:SetSize(innerW, math.max(scrollH, C.lineCount * ITEM_ROW_H))
+    end
+    for i = 1, MAX_ITEM_ROWS do
+      local row = C.itemRows[i]
+      if row then
+        if i <= C.lineCount then
+          row:Show()
+          row:ClearAllPoints()
+          row:SetPoint("TOPLEFT", 0, -((i - 1) * ITEM_ROW_H))
+          LayoutCreateItemRow(row, innerW)
+          if row.removeBtn then
+            if C.lineCount > 1 then row.removeBtn:Show() else row.removeBtn:Hide() end
+          end
+        else
+          row:Hide()
+        end
+      end
+    end
+    y = y - scrollH - elem
+    if C.addItemBtn then
+      C.addItemBtn:ClearAllPoints()
+      C.addItemBtn:SetPoint("TOPLEFT", inset, y)
+      C.addItemBtn:SetSize(160, btnH)
+      if C.lineCount < MAX_ITEM_ROWS then
+        C.addItemBtn:Show()
+        y = y - btnH - elem
+      else
+        C.addItemBtn:Hide()
+        y = y - elem
+      end
+    end
+  else
+    if C.itemsHdr then C.itemsHdr:Hide() end
+    if C.itemsCountFS then C.itemsCountFS:Hide() end
+    if C.qtyHdr then C.qtyHdr:Hide() end
+    if C.addItemBtn then C.addItemBtn:Hide() end
+    if C.itemsScroll then C.itemsScroll:Hide() end
+    for i = 1, MAX_ITEM_ROWS do
+      if C.itemRows[i] then C.itemRows[i]:Hide() end
+    end
+  end
+
+  -- Delivery always on item+raid (above footer).
+  if showItems then
+    if C.methodLbl then
+      C.methodLbl:ClearAllPoints()
+      C.methodLbl:SetPoint("BOTTOMLEFT", inset, footerH + 8)
+      C.methodLbl:Show()
+    end
+    local mx = inset + labelW
+    local order = { "mail", "guildbank", "manual" }
+    local prev
+    for i = 1, #order do
+      local m = order[i]
+      local cb = C.methodRadios and C.methodRadios[m]
+      local lbl = C.methodRadioLbls and C.methodRadioLbls[m]
+      if cb then
+        cb:ClearAllPoints()
+        if prev then
+          cb:SetPoint("LEFT", prev, "RIGHT", 10, 0)
+        else
+          cb:SetPoint("BOTTOMLEFT", mx, footerH + 6)
+        end
+        prev = lbl or cb
+      end
+      if lbl then
+        lbl:ClearAllPoints()
+        lbl:SetPoint("LEFT", cb, "RIGHT", 2, 0)
+        prev = lbl
+      end
+    end
+    if C.tabLbl then
+      C.tabLbl:ClearAllPoints()
+      C.tabLbl:SetPoint("LEFT", prev, "RIGHT", 12, 0)
+    end
+    if C.tabBtn then
+      C.tabBtn:ClearAllPoints()
+      C.tabBtn:SetPoint("LEFT", C.tabLbl or prev, "RIGHT", 4, 0)
+      C.tabBtn:SetSize(140, btnH)
+    end
+  end
+
   MarkCreatePresets()
   UpdateMethodButtons()
+end
+
+local function UpdateTitleRow()
+  F.LayoutCreateForm()
+end
+
+local function LayoutItemRows()
+  F.LayoutCreateForm()
 end
 
 local function ClearItemRow(row)
@@ -2063,28 +2651,162 @@ local function ClearItemRow(row)
   row.suppressText = false
   if row.qtyBox then row.qtyBox:SetText("") end
   if row.icon then row.icon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark") end
+  C.suggestEpoch = (C.suggestEpoch or 0) + 1
 end
 
-local function ApplyCreatePreset(id)
+function F.SaveCreateDraft(preset)
+  preset = preset or C.preset or "item"
+  C.drafts = C.drafts or {}
+  local d = {
+    kind = (C.kindOffer and C.kindOffer:GetChecked()) and "offer" or "help",
+    title = C.titleBox and C.titleBox:GetText() or "",
+    method = C.method or "mail",
+    tabIndex = C.tabIndex or 1,
+    dueMode = C.dueMode or "none",
+    dueDate = C.dueDateBox and C.dueDateBox:GetText() or "",
+    dueTime = C.dueTimeBox and C.dueTimeBox:GetText() or "",
+    recipeId = C.recipeId,
+    enchantTitle = C.enchantTitle,
+    profKey = C.profKey,
+    lineCount = C.lineCount or 1,
+    items = {},
+  }
+  for i = 1, MAX_ITEM_ROWS do
+    local row = C.itemRows[i]
+    if row then
+      d.items[i] = {
+        itemId = row.itemId,
+        itemLabel = row.itemLabel,
+        text = row.itemBox and row.itemBox:GetText() or "",
+        qty = row.qtyBox and row.qtyBox:GetText() or "",
+        icon = row.icon and row.icon.GetTexture and row.icon:GetTexture() or nil,
+      }
+    end
+  end
+  C.drafts[preset] = d
+end
+
+function F.ClearCreateDrafts()
+  C.drafts = { item = {}, enchant = {}, raid = {}, standing = {} }
+  C.recipeId = nil
+  C.enchantTitle = nil
+  C.profKey = nil
+  C.dueMode = "none"
+  C.method = "mail"
+  C.tabIndex = 1
+end
+
+function F.RestoreCreateDraft(preset)
+  preset = preset or C.preset or "item"
+  local d = C.drafts and C.drafts[preset]
+  if type(d) ~= "table" or not next(d) then
+    -- Defaults for empty draft (item rows belong to this preset's draft only).
+    if C.kindHelp then C.kindHelp:SetChecked(true) end
+    if C.kindOffer then C.kindOffer:SetChecked(false) end
+    if C.titleBox then C.titleBox:SetText("") end
+    C.method = "mail"
+    C.tabIndex = 1
+    C.dueMode = "none"
+    if C.dueDateBox then C.dueDateBox:SetText("") end
+    if C.dueTimeBox then C.dueTimeBox:SetText("") end
+    C.recipeId = nil
+    C.enchantTitle = nil
+    if preset == "enchant" then
+      C.profKey = "ench"
+    else
+      C.profKey = nil
+    end
+    C.lineCount = 1
+    for i = 1, MAX_ITEM_ROWS do ClearItemRow(C.itemRows[i]) end
+    return
+  end
+  if C.kindHelp and C.kindOffer then
+    C.kindHelp:SetChecked(d.kind ~= "offer")
+    C.kindOffer:SetChecked(d.kind == "offer")
+  end
+  if C.titleBox then C.titleBox:SetText(d.title or "") end
+  C.method = d.method or "mail"
+  C.tabIndex = tonumber(d.tabIndex) or 1
+  C.dueMode = d.dueMode or "none"
+  if C.dueDateBox then C.dueDateBox:SetText(d.dueDate or "") end
+  if C.dueTimeBox then C.dueTimeBox:SetText(d.dueTime or "") end
+  C.recipeId = d.recipeId
+  C.enchantTitle = d.enchantTitle
+  C.profKey = d.profKey
+  if preset == "enchant" and (not C.profKey or C.profKey == "") then C.profKey = "ench" end
+  local n = math.max(1, math.min(MAX_ITEM_ROWS, tonumber(d.lineCount) or 1))
+  C.lineCount = n
+  for i = 1, MAX_ITEM_ROWS do
+    local row = C.itemRows[i]
+    local src = d.items and d.items[i]
+    if row then
+      if src then
+        row.itemId = src.itemId
+        row.itemLabel = src.itemLabel or ""
+        row.suppressText = true
+        if row.itemBox then row.itemBox:SetText(src.text or "") end
+        row.suppressText = false
+        if row.qtyBox then row.qtyBox:SetText(src.qty or "") end
+        if row.icon then
+          row.icon:SetTexture(src.icon or "Interface\\Icons\\INV_Misc_QuestionMark")
+        end
+      else
+        ClearItemRow(row)
+      end
+    end
+  end
+end
+
+function F.CreateFormIsDirty()
+  -- Any preset draft or current UI differs from defaults.
+  local function draftDirty(d)
+    if type(d) ~= "table" or not next(d) then return false end
+    if d.kind and d.kind ~= "help" then return true end
+    if d.method and d.method ~= "mail" then return true end
+    if d.dueMode and d.dueMode ~= "none" then return true end
+    if d.dueDate and d.dueDate ~= "" then return true end
+    if d.dueTime and d.dueTime ~= "" then return true end
+    if d.title and tostring(d.title):find("%S") then return true end
+    if d.recipeId then return true end
+    if d.profKey and d.profKey ~= "" and d.profKey ~= "ench" then return true end
+    if type(d.items) == "table" then
+      for i = 1, #d.items do
+        local it = d.items[i]
+        if it and (it.itemId or (it.text and tostring(it.text):find("%S"))
+            or (it.qty and tostring(it.qty):find("%S"))) then
+          return true
+        end
+      end
+    end
+    return false
+  end
+  F.SaveCreateDraft(C.preset)
+  for _, key in ipairs({ "item", "enchant", "raid", "standing" }) do
+    if draftDirty(C.drafts and C.drafts[key]) then return true end
+  end
+  return false
+end
+
+local function ApplyCreatePreset(id, opts)
+  opts = opts or {}
   if id ~= "item" and id ~= "raid" and id ~= "standing" and id ~= "enchant" then
     id = "item"
   end
-  if (id == "raid" or id == "standing") and not CanShowRaidControls() then
-    id = "item"
+  -- No auto-fallback to item when lacking raid rights — tabs are hidden; publish blocked.
+  local old = C.preset
+  if not opts.skipSave and old and old ~= id then
+    F.SaveCreateDraft(old)
   end
   C.preset = id
+  C.suggestEpoch = (C.suggestEpoch or 0) + 1
+  HideSuggest()
+  if not opts.skipRestore then
+    F.RestoreCreateDraft(id)
+  end
   if id == "enchant" then
-    C.profKey = "ench"
-  else
-    C.recipeId = nil
-    C.profKey = nil
+    C.profKey = C.profKey or "ench"
   end
-  if id == "standing" or id == "enchant" then
-    for i = 1, MAX_ITEM_ROWS do ClearItemRow(C.itemRows[i]) end
-    C.lineCount = 1
-  elseif C.lineCount < 1 then
-    C.lineCount = 1
-  end
+  if C.lineCount < 1 then C.lineCount = 1 end
   UpdateTitleRow()
   LayoutItemRows()
 end
@@ -2133,7 +2855,10 @@ local function SelectSuggestIndex(idx)
   ApplyItemSelection(C.suggestRow or 1, hit.itemId, hit.name, hit.icon)
 end
 
-local function RefreshSuggest(rowIdx)
+local function RefreshSuggest(rowIdx, epoch)
+  if epoch ~= nil and epoch ~= C.suggestEpoch then
+    return
+  end
   local row = C.itemRows[rowIdx or C.suggestRow or 0]
   if not row or not row.itemBox or not C.suggestFrame then
     HideSuggest()
@@ -2153,23 +2878,44 @@ local function RefreshSuggest(rowIdx)
     return
   end
   C.suggestHi = math.max(1, math.min(C.suggestHi or 1, #hits))
-  C.suggestFrame:ClearAllPoints()
-  C.suggestFrame:SetPoint("TOPLEFT", row.itemBox, "BOTTOMLEFT", -24, -2)
+  local boxW = (row.itemBox.GetWidth and row.itemBox:GetWidth()) or 280
+  local suggestW = math.max(180, boxW + (LY.CREATE_ICON_W or 28) + 8)
   local rowH = 20
   local maxH = math.min(#hits, WIS.MAX_SUGGESTIONS) * rowH + 4
   if C.frame and C.frame.GetHeight then
     local h = C.frame:GetHeight() or 400
-    maxH = math.min(maxH, math.max(40, h - 200))
+    maxH = math.min(maxH, math.max(40, h - 160))
   end
+  C.suggestFrame:SetWidth(suggestW)
   C.suggestFrame:SetHeight(maxH)
+  if C.suggestFrame.SetParent then C.suggestFrame:SetParent(C.frame) end
+  if C.suggestFrame.SetFrameStrata then C.suggestFrame:SetFrameStrata("DIALOG") end
+  if C.frame and C.frame.GetFrameLevel and C.suggestFrame.SetFrameLevel then
+    C.suggestFrame:SetFrameLevel((C.frame:GetFrameLevel() or 1) + 20)
+  end
+  C.suggestFrame:ClearAllPoints()
+  -- Open upward when not enough room below the edit box.
+  local openUp = false
+  if row.itemBox.GetBottom and C.frame.GetBottom then
+    local bottom = row.itemBox:GetBottom() or 0
+    local frameBottom = C.frame:GetBottom() or 0
+    if (bottom - frameBottom) < (maxH + 24) then openUp = true end
+  end
+  if openUp then
+    C.suggestFrame:SetPoint("BOTTOMLEFT", row.itemBox, "TOPLEFT", -2, 2)
+  else
+    C.suggestFrame:SetPoint("TOPLEFT", row.itemBox, "BOTTOMLEFT", -2, -2)
+  end
   C.suggestFrame:Show()
   for i = 1, WIS.MAX_SUGGESTIONS do
     local srow = C.suggestRows[i]
     local hit = hits[i]
     if srow and hit then
       srow:Show()
+      srow:SetWidth(suggestW - 10)
       srow.itemId = hit.itemId
       local label = (hit.name and hit.name ~= "") and hit.name or string.format(U.L("WORKSHOP_ITEM_ID"), hit.itemId)
+      srow.nameFS:SetWidth(math.max(80, suggestW - 40))
       srow.nameFS:SetText(label)
       local tex = hit.icon or ResolveItemIcon(hit.itemId)
       srow.icon:SetTexture(tex or "Interface\\Icons\\INV_Misc_QuestionMark")
@@ -2191,15 +2937,33 @@ local function OpenCreate(prefill)
   if not C.frame then return end
   EnsureCatalog()
   HideSuggest()
+  F.ClearCreateDrafts()
+  C.suggestEpoch = (C.suggestEpoch or 0) + 1
+  if B.listScroll and B.listScroll.GetVerticalScroll then
+    scrollY = B.listScroll:GetVerticalScroll() or 0
+  end
   C.frame:Show()
   if B.listChrome then B.listChrome:Hide() end
   if B.detailChrome then B.detailChrome:Hide() end
+  if UI.SetWorkshopNavVisible then UI.SetWorkshopNavVisible(false) end
 
   C.profKey = prefill.profKey
   C.recipeId = prefill.recipeId
+  C.enchantTitle = nil
   C.method = prefill.deliveryMethod or "mail"
   C.tabIndex = tonumber(prefill.tabIndex) or 1
   if C.tabIndex < 1 then C.tabIndex = 1 end
+  C.dueMode = "none"
+  if C.dueDateBox then C.dueDateBox:SetText("") end
+  if C.dueTimeBox then C.dueTimeBox:SetText("") end
+  if prefill.dueAt and tonumber(prefill.dueAt) and tonumber(prefill.dueAt) > 0 then
+    C.dueMode = "schedule"
+    if WL.FormatLocalDateTimeParts then
+      local d, t = WL.FormatLocalDateTimeParts(tonumber(prefill.dueAt))
+      if C.dueDateBox and d then C.dueDateBox:SetText(d) end
+      if C.dueTimeBox and t then C.dueTimeBox:SetText(t) end
+    end
+  end
 
   local canLead = CanShowRaidControls()
   if C.presetBtns.enchant then C.presetBtns.enchant:Show() end
@@ -2215,7 +2979,6 @@ local function OpenCreate(prefill)
     C.kindHelp:SetChecked(prefill.kind ~= "offer")
     C.kindOffer:SetChecked(prefill.kind == "offer")
   end
-  if C.dueBox then C.dueBox:SetText(prefill.dueAt and tostring(prefill.dueAt) or "") end
 
   for i = 1, MAX_ITEM_ROWS do ClearItemRow(C.itemRows[i]) end
 
@@ -2231,16 +2994,26 @@ local function OpenCreate(prefill)
   if wantStanding then
     local keepProf = prefill.profKey
     SetLineCount(1)
-    ApplyCreatePreset("standing")
+    ApplyCreatePreset("standing", { skipSave = true, skipRestore = true })
     if keepProf and keepProf ~= "enchant" and keepProf ~= "ench" then
       C.profKey = keepProf
+    else
+      C.profKey = nil
     end
+    if C.titleBox then C.titleBox:SetText(prefill.title or "") end
     MarkStandingSymbols()
+    F.LayoutCreateForm()
   elseif wantEnchant then
     local keepRecipe = prefill.recipeId
     SetLineCount(1)
-    ApplyCreatePreset("enchant")
-    if keepRecipe then C.recipeId = keepRecipe end
+    ApplyCreatePreset("enchant", { skipSave = true, skipRestore = true })
+    if keepRecipe then
+      C.recipeId = keepRecipe
+      C.enchantTitle = prefill.title or C.enchantTitle
+    end
+    C.profKey = "ench"
+    if C.titleBox then C.titleBox:SetText(prefill.title or "") end
+    F.LayoutCreateForm()
   else
     if lines and #lines > 0 then
       SetLineCount(math.min(MAX_ITEM_ROWS, #lines))
@@ -2259,8 +3032,49 @@ local function OpenCreate(prefill)
     else
       SetLineCount(1)
     end
-    ApplyCreatePreset(wantRaid and "raid" or "item")
+    ApplyCreatePreset(wantRaid and "raid" or "item", { skipSave = true, skipRestore = true })
+    if wantRaid and C.titleBox then C.titleBox:SetText(prefill.title or "") end
+    F.LayoutCreateForm()
   end
+  F.UpdatePublishEnabled()
+end
+
+local function LeaveCreateAfterDiscard()
+  HideSuggest()
+  F.ClearCreateDrafts()
+  if C.frame then C.frame:Hide() end
+  local wasPrefill = createFromPrefill
+  createFromPrefill = false
+  if wasPrefill and UI.RestoreWorkshopReturnCtx then
+    if UI.SetWorkshopNavVisible then UI.SetWorkshopNavVisible(true) end
+    UI:RestoreWorkshopReturnCtx()
+    return
+  end
+  ShowList()
+end
+
+local function RequestLeaveCreate()
+  HideSuggest()
+  if F.CreateFormIsDirty and F.CreateFormIsDirty() then
+    if StaticPopupDialogs and StaticPopup_Show then
+      StaticPopupDialogs["ANGRYMURLOCS_WORKSHOP_DISCARD"] = {
+        text = U.L("WORKSHOP_DISCARD_TITLE") .. "\n\n" .. U.L("WORKSHOP_DISCARD_TEXT"),
+        button1 = U.L("WORKSHOP_DISCARD_KEEP"),
+        button2 = U.L("WORKSHOP_DISCARD_CONFIRM"),
+        OnAccept = function() end,
+        OnCancel = function()
+          LeaveCreateAfterDiscard()
+        end,
+        timeout = 0,
+        whileDead = true,
+        hideOnEscape = true,
+        preferredIndex = 3,
+      }
+      StaticPopup_Show("ANGRYMURLOCS_WORKSHOP_DISCARD")
+      return
+    end
+  end
+  LeaveCreateAfterDiscard()
 end
 
 local function EnsureOptInThen(fn)
@@ -2309,6 +3123,613 @@ local function EnsureOptInThen(fn)
   end
 end
 
+-- Create-form widgets: one upvalue (deps) to stay under Lua 5.1 limit in AttachWorkshopBoard.
+do
+  local deps
+  function F.BindCreateFormDeps(d)
+    deps = d
+  end
+  function F.AttachCreateForm(parent, x)
+    local C = deps.C
+    local F = deps.F
+    local T = deps.T
+    local U = deps.U
+    local WL = deps.WL
+    local WIS = deps.WIS
+    local Sync = deps.Sync
+    local UI = deps.UI
+    local LY = deps.LY
+    local MAX_ITEM_ROWS = deps.MAX_ITEM_ROWS
+    local ITEM_ROW_H = deps.ITEM_ROW_H
+    local STANDING_SYMBOL_KEYS = deps.STANDING_SYMBOL_KEYS
+    local HideSuggest = deps.HideSuggest
+    local ApplyCreatePreset = deps.ApplyCreatePreset
+    local ClearItemRow = deps.ClearItemRow
+    local SetLineCount = deps.SetLineCount
+    local UpdateMethodButtons = deps.UpdateMethodButtons
+    local RefreshSuggest = deps.RefreshSuggest
+    local ApplyItemSelection = deps.ApplyItemSelection
+    local SelectSuggestIndex = deps.SelectSuggestIndex
+    local OpenEnchantPicker = deps.OpenEnchantPicker
+    local MarkStandingSymbols = deps.MarkStandingSymbols
+    local StandingSymbolIcon = deps.StandingSymbolIcon
+    local StandingSymbolLabel = deps.StandingSymbolLabel
+    local PaintRowBg = deps.PaintRowBg
+    local NumBankTabs = deps.NumBankTabs
+    local BankTabName = deps.BankTabName
+    local ValidateFormItems = deps.ValidateFormItems
+    local AutoTitleFromItems = deps.AutoTitleFromItems
+    local InferProfKeyFromItems = deps.InferProfKeyFromItems
+    local RequestLeaveCreate = deps.RequestLeaveCreate
+    local ShowDetail = deps.ShowDetail
+    local createFromPrefillRef = deps.createFromPrefillRef
+    -- Create form: header cancel + presets + body + footer publish
+    C.frame = CreateFrame("Frame", nil, parent)
+    C.frame:SetAllPoints()
+    C.frame:Hide()
+    C.frame:HookScript("OnSizeChanged", function()
+      if C.frame and C.frame:IsShown() then
+        F.LayoutCreateForm()
+      end
+    end)
+
+    C.titleFS = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    C.titleFS:SetPoint("TOPLEFT", x, -4)
+    C.titleFS:SetText(U.L("WORKSHOP_CREATE_TITLE"))
+    if T and T.SetTextColor then T.SetTextColor(C.titleFS, T.GOLD) end
+
+    C.cancel = CreateFrame("Button", nil, C.frame, "UIPanelButtonTemplate")
+    C.cancel:SetSize(100, 22)
+    C.cancel:SetPoint("TOPRIGHT", -x, -4)
+    C.cancel:SetText(U.L("WORKSHOP_BACK"))
+
+    C.footer = CreateFrame("Frame", nil, C.frame)
+    C.footer:SetHeight(LY.CREATE_FOOTER_H or 36)
+    C.footerDiv = C.frame:CreateTexture(nil, "ARTWORK")
+    PaintRowBg(C.footerDiv, 0.35, 0.35, 0.32, 0.8)
+    C.summaryFS = C.frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    C.summaryFS:SetJustifyH("LEFT")
+    C.submit = CreateFrame("Button", nil, C.frame, "UIPanelButtonTemplate")
+    C.submit:SetSize(130, 22)
+    C.submit:SetText(U.L("WORKSHOP_PUBLISH_ITEM"))
+    if T and T.StylePrimaryButton then T.StylePrimaryButton(C.submit) end
+
+    local presetIds = { "item", "enchant", "raid", "standing" }
+    local presetKeys = {
+      "WORKSHOP_PRESET_ITEM", "WORKSHOP_PRESET_ENCHANT",
+      "WORKSHOP_PRESET_RAID", "WORKSHOP_PRESET_STANDING",
+    }
+    local presetW = { 108, 108, 90, 100 }
+    local pprev
+    for i = 1, #presetIds do
+      local id = presetIds[i]
+      local btn = CreateFrame("Button", nil, C.frame, "UIPanelButtonTemplate")
+      btn:SetSize(presetW[i] or 100, 20)
+      if pprev then
+        btn:SetPoint("LEFT", pprev, "RIGHT", 4, 0)
+      else
+        btn:SetPoint("TOPLEFT", x, -32)
+      end
+      btn:SetText(U.L(presetKeys[i]))
+      btn:SetScript("OnClick", function()
+        ApplyCreatePreset(id)
+      end)
+      if T and T.StyleButton then T.StyleButton(btn) end
+      C.presetBtns[id] = btn
+      pprev = btn
+    end
+
+    C.titleLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    C.titleLbl:SetText(U.L("WORKSHOP_FIELD_TITLE"))
+    C.titleBox = CreateFrame("EditBox", nil, C.frame, "InputBoxTemplate")
+    C.titleBox:SetSize(420, 20)
+    C.titleBox:SetAutoFocus(false)
+    C.titleBox:SetScript("OnTextChanged", function(self)
+      if C.preset == "enchant" and C.recipeId then
+        local cur = self:GetText() or ""
+        if C.enchantTitle and cur ~= C.enchantTitle then
+          C.recipeId = nil
+          C.enchantTitle = nil
+        end
+      end
+      F.UpdatePublishEnabled()
+    end)
+    C.enchantPickBtn = CreateFrame("Button", nil, C.frame, "UIPanelButtonTemplate")
+    C.enchantPickBtn:SetSize(100, 20)
+    C.enchantPickBtn:SetText(U.L("WORKSHOP_ENCHANT_PICK"))
+    C.enchantPickBtn:SetScript("OnClick", function()
+      OpenEnchantPicker()
+    end)
+    if T and T.StyleButton then T.StyleButton(C.enchantPickBtn) end
+    C.enchantPickBtn:Hide()
+
+    C.dueLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    C.dueLbl:SetText(U.L("WORKSHOP_FIELD_DUE"))
+    C.dueLbl:Hide()
+    C.dueBox = CreateFrame("EditBox", nil, C.frame, "InputBoxTemplate")
+    C.dueBox:Hide()
+    C.dueNone = CreateFrame("CheckButton", nil, C.frame, "UICheckButtonTemplate")
+    C.dueNoneLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    C.dueNoneLbl:SetText(U.L("WORKSHOP_DUE_NONE"))
+    C.dueSched = CreateFrame("CheckButton", nil, C.frame, "UICheckButtonTemplate")
+    C.dueSchedLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    C.dueSchedLbl:SetText(U.L("WORKSHOP_DUE_SCHEDULE"))
+    C.dueDateBox = CreateFrame("EditBox", nil, C.frame, "InputBoxTemplate")
+    C.dueDateBox:SetSize(100, 20)
+    C.dueDateBox:SetAutoFocus(false)
+    C.dueDateBox:SetScript("OnTextChanged", function() F.UpdatePublishEnabled() end)
+    C.dueTimeBox = CreateFrame("EditBox", nil, C.frame, "InputBoxTemplate")
+    C.dueTimeBox:SetSize(60, 20)
+    C.dueTimeBox:SetAutoFocus(false)
+    C.dueTimeBox:SetScript("OnTextChanged", function() F.UpdatePublishEnabled() end)
+    C.dueHintFS = C.frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    C.dueHintFS:SetText(U.L("WORKSHOP_DUE_TZ_HINT"))
+    C.dueNone:SetScript("OnClick", function(self)
+      C.dueMode = "none"
+      C.dueSched:SetChecked(false)
+      self:SetChecked(true)
+      F.LayoutCreateForm()
+    end)
+    C.dueSched:SetScript("OnClick", function(self)
+      C.dueMode = "schedule"
+      C.dueNone:SetChecked(false)
+      self:SetChecked(true)
+      F.LayoutCreateForm()
+    end)
+
+    C.kindLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    C.kindLbl:SetText(U.L("WORKSHOP_FIELD_KIND"))
+    C.kindLbl:Hide()
+    C.kindHelp = CreateFrame("CheckButton", nil, C.frame, "UICheckButtonTemplate")
+    C.kindHelp:SetChecked(true)
+    C.kindHelpLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    C.kindHelpLbl:SetText(U.L("WORKSHOP_KIND_HELP"))
+    C.kindHelpLbl:EnableMouse(true)
+    C.kindOffer = CreateFrame("CheckButton", nil, C.frame, "UICheckButtonTemplate")
+    C.kindOfferLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    C.kindOfferLbl:SetText(U.L("WORKSHOP_KIND_OFFER"))
+    C.kindOfferLbl:EnableMouse(true)
+    local function SetKindHelp()
+      C.kindHelp:SetChecked(true)
+      C.kindOffer:SetChecked(false)
+      F.UpdatePublishEnabled()
+    end
+    local function SetKindOffer()
+      C.kindOffer:SetChecked(true)
+      C.kindHelp:SetChecked(false)
+      F.UpdatePublishEnabled()
+    end
+    C.kindHelp:SetScript("OnClick", function(self)
+      if self:GetChecked() then SetKindHelp() else SetKindOffer() end
+    end)
+    C.kindOffer:SetScript("OnClick", function(self)
+      if self:GetChecked() then SetKindOffer() else SetKindHelp() end
+    end)
+    C.kindHelpLbl:SetScript("OnMouseUp", function() SetKindHelp() end)
+    C.kindOfferLbl:SetScript("OnMouseUp", function() SetKindOffer() end)
+
+    C.raidCb = CreateFrame("CheckButton", nil, C.frame, "UICheckButtonTemplate")
+    C.raidLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    C.raidLbl:SetText(U.L("WORKSHOP_RAID_ENTRY"))
+    C.raidCb:Hide()
+    C.raidLbl:Hide()
+
+    C.symbolLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    C.symbolLbl:SetText(U.L("WORKSHOP_STANDING_SYMBOL"))
+    C.symbolLbl:Hide()
+    C.symbolNameFS = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    C.symbolNameFS:Hide()
+    C.symbolBtns = {}
+    for i = 1, #STANDING_SYMBOL_KEYS do
+      local key = STANDING_SYMBOL_KEYS[i]
+      local btn = CreateFrame("Button", nil, C.frame)
+      btn:SetSize(28, 28)
+      btn.profKey = key
+      btn.icon = btn:CreateTexture(nil, "ARTWORK")
+      btn.icon:SetAllPoints()
+      btn.icon:SetTexture(StandingSymbolIcon(key))
+      btn.border = btn:CreateTexture(nil, "OVERLAY")
+      btn.border:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+      btn.border:SetBlendMode("ADD")
+      btn.border:SetPoint("CENTER")
+      btn.border:SetSize(40, 40)
+      btn:SetScript("OnClick", function(self)
+        local k = self.profKey
+        C.profKey = (k and k ~= "") and k or nil
+        MarkStandingSymbols()
+        F.UpdatePublishEnabled()
+      end)
+      btn:SetScript("OnEnter", function(self)
+        if GameTooltip then
+          GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+          GameTooltip:SetText(StandingSymbolLabel(self.profKey))
+          GameTooltip:Show()
+        end
+      end)
+      btn:SetScript("OnLeave", function()
+        if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
+      end)
+      btn:Hide()
+      C.symbolBtns[i] = btn
+    end
+
+    C.itemsHdr = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    C.itemsHdr:SetText(U.L("WORKSHOP_FIELD_ITEM"))
+    C.itemsCountFS = C.frame:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    C.qtyHdr = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    C.qtyHdr:SetText(U.L("WORKSHOP_FIELD_QTY"))
+
+    C.itemsScroll = CreateFrame("ScrollFrame", nil, C.frame, "UIPanelScrollFrameTemplate")
+    C.itemsScroll:Hide()
+    C.itemsChild = CreateFrame("Frame", nil, C.itemsScroll)
+    C.itemsChild:SetSize(400, ITEM_ROW_H)
+    C.itemsScroll:SetScrollChild(C.itemsChild)
+    C.itemsScroll:HookScript("OnVerticalScroll", function()
+      HideSuggest()
+    end)
+
+    C.suggestFrame = CreateFrame("Frame", nil, C.frame, "BackdropTemplate")
+    C.suggestFrame:SetFrameStrata("DIALOG")
+    C.suggestFrame:SetSize(360, 80)
+    if C.suggestFrame.SetBackdrop then
+      C.suggestFrame:SetBackdrop({
+        bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
+        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+        tile = true, tileSize = 16, edgeSize = 12,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 },
+      })
+    end
+    C.suggestFrame:Hide()
+    C.suggestFrame:EnableMouse(true)
+    C.suggestRows = {}
+    for i = 1, WIS.MAX_SUGGESTIONS do
+      local srow = CreateFrame("Button", nil, C.suggestFrame)
+      srow:SetSize(350, 20)
+      srow:SetPoint("TOPLEFT", 4, -((i - 1) * 20) - 2)
+      srow:RegisterForClicks("LeftButtonUp")
+      srow.icon = srow:CreateTexture(nil, "ARTWORK")
+      srow.icon:SetSize(16, 16)
+      srow.icon:SetPoint("LEFT", 2, 0)
+      srow.nameFS = srow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+      srow.nameFS:SetPoint("LEFT", srow.icon, "RIGHT", 4, 0)
+      srow.nameFS:SetWidth(320)
+      srow.nameFS:SetJustifyH("LEFT")
+      srow:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+      srow:SetScript("OnClick", function(self)
+        if self.itemId then
+          ApplyItemSelection(C.suggestRow or 1, self.itemId, self.nameFS:GetText(), nil)
+        end
+      end)
+      srow:Hide()
+      C.suggestRows[i] = srow
+    end
+
+    local function NudgeQty(row, delta)
+      if not row or not row.qtyBox then return end
+      local cur = WL.ParseCreateQty and WL.ParseCreateQty(row.qtyBox:GetText()) or tonumber(row.qtyBox:GetText())
+      if not cur then cur = 1 end
+      local nextQ = cur + delta
+      if nextQ < 1 then nextQ = 1 end
+      local maxP = WL.MAX_PLEDGE or 1000000
+      if nextQ > maxP then nextQ = maxP end
+      row.qtyBox:SetText(tostring(nextQ))
+      UpdateMethodButtons()
+    end
+
+    local function QtyDelta()
+      if IsShiftKeyDown and IsShiftKeyDown() then return 10 end
+      return 1
+    end
+
+    for i = 1, MAX_ITEM_ROWS do
+      local row = CreateFrame("Frame", nil, C.itemsChild)
+      row:SetSize(400, ITEM_ROW_H)
+      row.icon = row:CreateTexture(nil, "ARTWORK")
+      row.icon:SetSize(LY.CREATE_ICON_W or 28, LY.CREATE_ICON_W or 28)
+      row.icon:SetPoint("LEFT", 0, 0)
+      row.icon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
+      row.iconBtn = CreateFrame("Button", nil, row)
+      row.iconBtn:SetAllPoints(row.icon)
+      row.iconBtn:SetScript("OnEnter", function()
+        if not row.itemId or not GameTooltip then return end
+        GameTooltip:SetOwner(row.iconBtn, "ANCHOR_RIGHT")
+        if GameTooltip.SetItemByID then
+          local ok = pcall(GameTooltip.SetItemByID, GameTooltip, row.itemId)
+          if ok then GameTooltip:Show() return end
+        end
+        GameTooltip:SetText(row.itemLabel or tostring(row.itemId))
+        GameTooltip:Show()
+      end)
+      row.iconBtn:SetScript("OnLeave", function()
+        if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
+      end)
+      row.itemBox = CreateFrame("EditBox", nil, row, "InputBoxTemplate")
+      row.itemBox:SetSize(280, 20)
+      row.itemBox:SetPoint("LEFT", row.icon, "RIGHT", 6, 0)
+      row.itemBox:SetAutoFocus(false)
+      row.qtyMinus = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+      row.qtyMinus:SetSize(LY.CREATE_QTY_BTN_W or 22, 20)
+      row.qtyMinus:SetText("-")
+      row.qtyBox = CreateFrame("EditBox", nil, row, "InputBoxTemplate")
+      row.qtyBox:SetSize(LY.CREATE_QTY_W or 44, 20)
+      row.qtyBox:SetAutoFocus(false)
+      row.qtyBox:SetNumeric(true)
+      row.qtyBox:SetScript("OnTextChanged", function() UpdateMethodButtons() end)
+      row.qtyPlus = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+      row.qtyPlus:SetSize(LY.CREATE_QTY_BTN_W or 22, 20)
+      row.qtyPlus:SetText("+")
+      row.removeBtn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
+      row.removeBtn:SetSize(LY.CREATE_REMOVE_W or 22, 20)
+      row.removeBtn:SetText("x")
+      local idx = i
+      row.qtyMinus:SetScript("OnClick", function() NudgeQty(row, -QtyDelta()) end)
+      row.qtyPlus:SetScript("OnClick", function() NudgeQty(row, QtyDelta()) end)
+      local function WheelQty(_, delta)
+        if delta > 0 then NudgeQty(row, QtyDelta()) else NudgeQty(row, -QtyDelta()) end
+      end
+      row.qtyBox:SetScript("OnMouseWheel", WheelQty)
+      row.qtyMinus:SetScript("OnMouseWheel", WheelQty)
+      row.qtyPlus:SetScript("OnMouseWheel", WheelQty)
+      row.removeBtn:SetScript("OnClick", function()
+        C.suggestEpoch = (C.suggestEpoch or 0) + 1
+        HideSuggest()
+        if C.lineCount <= 1 then
+          ClearItemRow(C.itemRows[1])
+          UpdateMethodButtons()
+          return
+        end
+        for j = idx, C.lineCount - 1 do
+          local a, b = C.itemRows[j], C.itemRows[j + 1]
+          a.itemId, a.itemLabel = b.itemId, b.itemLabel
+          a.suppressText = true
+          a.itemBox:SetText(b.itemBox:GetText() or "")
+          a.qtyBox:SetText(b.qtyBox:GetText() or "")
+          a.suppressText = false
+          a.icon:SetTexture(b.icon:GetTexture() or "Interface\\Icons\\INV_Misc_QuestionMark")
+        end
+        ClearItemRow(C.itemRows[C.lineCount])
+        SetLineCount(C.lineCount - 1)
+      end)
+      row.itemBox:SetScript("OnTextChanged", function(self)
+        if row.suppressText then return end
+        local text = self:GetText() or ""
+        if not WIS.SelectionStillValid(text, row.itemId, row.itemLabel) then
+          row.itemId = nil
+          row.itemLabel = ""
+          row.icon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
+        end
+        C.suggestRow = idx
+        local ep = C.suggestEpoch
+        if row.itemId then
+          HideSuggest()
+        else
+          RefreshSuggest(idx, ep)
+        end
+        UpdateMethodButtons()
+      end)
+      row.itemBox:SetScript("OnEnterPressed", function()
+        C.suggestRow = idx
+        if C.suggest and C.suggestHi and C.suggest[C.suggestHi] then
+          SelectSuggestIndex(C.suggestHi)
+          return
+        end
+        local id = WIS.ParseItemId(row.itemBox:GetText() or "")
+        if WIS.IsValidItemId(id) then ApplyItemSelection(idx, id, nil, nil) end
+      end)
+      row.itemBox:SetScript("OnEscapePressed", function(self)
+        if C.suggestFrame and C.suggestFrame:IsShown() then HideSuggest() else self:ClearFocus() end
+      end)
+      row.itemBox:SetScript("OnEditFocusGained", function()
+        C.suggestRow = idx
+      end)
+      if row.itemBox.SetAltArrowKeyMode then row.itemBox:SetAltArrowKeyMode(false) end
+      row.itemBox:SetScript("OnKeyDown", function(self, key)
+        C.suggestRow = idx
+        if not C.suggest or #C.suggest == 0 then return end
+        if key == "UP" then
+          C.suggestHi = (C.suggestHi or 1) - 1
+          if C.suggestHi < 1 then C.suggestHi = #C.suggest end
+          RefreshSuggest(idx, C.suggestEpoch)
+        elseif key == "DOWN" then
+          C.suggestHi = (C.suggestHi or 0) + 1
+          if C.suggestHi > #C.suggest then C.suggestHi = 1 end
+          RefreshSuggest(idx, C.suggestEpoch)
+        end
+      end)
+      row:Hide()
+      C.itemRows[i] = row
+    end
+
+    C.addItemBtn = CreateFrame("Button", nil, C.frame, "UIPanelButtonTemplate")
+    C.addItemBtn:SetSize(160, 20)
+    C.addItemBtn:SetText(U.L("WORKSHOP_ADD_ITEM"))
+    C.addItemBtn:SetScript("OnClick", function()
+      if C.lineCount >= MAX_ITEM_ROWS then return end
+      SetLineCount(C.lineCount + 1)
+    end)
+
+    C.methodLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    C.methodLbl:SetText(U.L("WORKSHOP_FIELD_METHOD"))
+    C.methodRadios = {}
+    C.methodRadioLbls = {}
+    local methodDefs = {
+      { "mail", "WORKSHOP_METHOD_MAIL" },
+      { "guildbank", "WORKSHOP_METHOD_GBANK" },
+      { "manual", "WORKSHOP_METHOD_MANUAL" },
+    }
+    for i = 1, #methodDefs do
+      local mid, key = methodDefs[i][1], methodDefs[i][2]
+      local cb = CreateFrame("CheckButton", nil, C.frame, "UICheckButtonTemplate")
+      local lbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+      lbl:SetText(U.L(key))
+      lbl:EnableMouse(true)
+      local function Pick()
+        C.method = mid
+        UpdateMethodButtons()
+      end
+      cb:SetScript("OnClick", function() Pick() end)
+      lbl:SetScript("OnMouseUp", function() Pick() end)
+      C.methodRadios[mid] = cb
+      C.methodRadioLbls[mid] = lbl
+    end
+    -- Keep legacy methodBtn nil so old layout paths no-op.
+    C.methodBtn = nil
+
+    C.tabLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    C.tabLbl:SetText(U.L("WORKSHOP_FIELD_BANK_TAB"))
+    C.tabBtn = CreateFrame("Button", nil, C.frame, "UIPanelButtonTemplate")
+    C.tabBtn:SetSize(200, 20)
+    C.tabBtn:SetScript("OnClick", function()
+      local n = NumBankTabs()
+      C.tabIndex = (tonumber(C.tabIndex) or 1) + 1
+      if C.tabIndex > n then C.tabIndex = 1 end
+      UpdateMethodButtons()
+    end)
+    C.tabBtn:Hide()
+    C.tabLbl:Hide()
+
+    C.submit:SetScript("OnClick", function()
+      HideSuggest()
+      local preset = C.preset or "item"
+      if (preset == "raid" or preset == "standing") and not CanShowRaidControls() then
+        if UI.Print then UI:Print(U.L("WORKSHOP_CREATE_NEED_OFFICER")) end
+        F.UpdatePublishEnabled()
+        return
+      end
+      local kind = "help"
+      if preset == "item" and C.kindOffer and C.kindOffer:GetChecked() then
+        kind = "offer"
+      end
+      local noItems = (preset == "standing" or preset == "enchant")
+      local items, ierr
+      if noItems then
+        items = {}
+      else
+        items, ierr = ValidateFormItems()
+        if not items then
+          if UI.Print then
+            if ierr == "qty_overflow" then
+              UI:Print(U.L("WORKSHOP_CREATE_HINT_QTY_OVERFLOW"))
+            else
+              UI:Print(U.L("WORKSHOP_PRESET_NEED_ITEMS"))
+            end
+          end
+          return
+        end
+      end
+      local title
+      if preset == "item" then
+        title = AutoTitleFromItems(items)
+        if title == "" then
+          if UI.Print then UI:Print(U.L("WORKSHOP_PRESET_NEED_ITEMS")) end
+          return
+        end
+      else
+        title = C.titleBox and C.titleBox:GetText() or ""
+        if WL.CleanText then title = WL.CleanText(title, WL.MAX_TITLE) end
+        if title == "" then
+          if UI.Print then UI:Print(U.L("WORKSHOP_NEED_TITLE")) end
+          return
+        end
+      end
+      local raidPin = (preset == "raid") and true or nil
+      local dueRaw = nil
+      if preset == "enchant" and C.dueMode == "schedule" then
+        local d = C.dueDateBox and C.dueDateBox:GetText() or ""
+        local t = C.dueTimeBox and C.dueTimeBox:GetText() or ""
+        dueRaw = WL.ParseLocalDateTime and select(1, WL.ParseLocalDateTime(d, t)) or nil
+        if not dueRaw then
+          if UI.Print then UI:Print(U.L("WORKSHOP_CREATE_HINT_DUE")) end
+          return
+        end
+      end
+      local profKey = C.profKey
+      if preset == "enchant" then
+        profKey = profKey or "ench"
+      elseif (preset == "item" or preset == "raid") and (not profKey or profKey == "") then
+        profKey = InferProfKeyFromItems(items)
+      end
+      local fields, err = WIS.BuildPublishFields({
+        kind = kind,
+        title = title,
+        body = "",
+        profKey = profKey,
+        recipeId = C.recipeId,
+        items = items,
+        deliveryMethod = (#items > 0) and C.method or nil,
+        tabIndex = C.tabIndex,
+        raidPin = raidPin,
+        dueAt = dueRaw,
+      })
+      if not fields then
+        if err == "qty_overflow" and UI.Print then
+          UI:Print(U.L("WORKSHOP_CREATE_HINT_QTY_OVERFLOW"))
+        elseif err and UI.Print then
+          UI:Print(tostring(err))
+        end
+        return
+      end
+      if fields.items and #fields.items > 0 and not fields.deliveryMethod then
+        return
+      end
+      if Sync then
+        local e, perr = Sync:Publish(fields)
+        if e then
+          F.ClearCreateDrafts()
+          C.profKey, C.recipeId, C.enchantTitle = nil, nil, nil
+          createFromPrefillRef(false)
+          C.frame:Hide()
+          if perr == "not_sent" and UI.Print then
+            UI:Print(U.L("WORKSHOP_NOT_SENT"))
+          end
+          ShowDetail(e.id)
+        elseif perr == "full" then
+          if UI.Print then UI:Print(U.L("WORKSHOP_BOARD_FULL")) end
+        elseif perr and UI.Print then
+          UI:Print(tostring(perr))
+        end
+      end
+    end)
+    C.cancel:SetScript("OnClick", function()
+      RequestLeaveCreate()
+    end)
+    C.lineCount = 1
+    ApplyCreatePreset("item", { skipSave = true, skipRestore = true })
+
+  end
+end
+
+F.BindCreateFormDeps({
+  C = C, F = F, T = T, U = U, WL = WL, WIS = WIS, Sync = Sync, UI = UI, LY = LY,
+  MAX_ITEM_ROWS = MAX_ITEM_ROWS, ITEM_ROW_H = ITEM_ROW_H,
+  STANDING_SYMBOL_KEYS = STANDING_SYMBOL_KEYS,
+  HideSuggest = HideSuggest,
+  ApplyCreatePreset = ApplyCreatePreset,
+  ClearItemRow = ClearItemRow,
+  SetLineCount = SetLineCount,
+  UpdateMethodButtons = UpdateMethodButtons,
+  RefreshSuggest = RefreshSuggest,
+  ApplyItemSelection = ApplyItemSelection,
+  SelectSuggestIndex = SelectSuggestIndex,
+  OpenEnchantPicker = OpenEnchantPicker,
+  MarkStandingSymbols = MarkStandingSymbols,
+  StandingSymbolIcon = StandingSymbolIcon,
+  StandingSymbolLabel = StandingSymbolLabel,
+  PaintRowBg = PaintRowBg,
+  NumBankTabs = NumBankTabs,
+  BankTabName = BankTabName,
+  ValidateFormItems = ValidateFormItems,
+  AutoTitleFromItems = AutoTitleFromItems,
+  InferProfKeyFromItems = InferProfKeyFromItems,
+  RequestLeaveCreate = RequestLeaveCreate,
+  ClearCreateDrafts = function() F.ClearCreateDrafts() end,
+  ShowDetail = ShowDetail,
+  createFromPrefillRef = function(v)
+    if v ~= nil then createFromPrefill = v end
+    return createFromPrefill
+  end,
+})
+
 function UI.AttachWorkshopBoard(parent)
   if B.host then return B.host end
   B.host = parent
@@ -2320,88 +3741,61 @@ function UI.AttachWorkshopBoard(parent)
   B.detailChrome:Hide()
 
   local x = T and T.INSET or 8
-  local ids = { "open", "all", "mine", "done" }
-  local labels = {
-    "WORKSHOP_FILTER_OPEN", "WORKSHOP_FILTER_ALL",
-    "WORKSHOP_FILTER_MINE", "WORKSHOP_FILTER_DONE",
-  }
-  local prev
-  for i = 1, #ids do
-    local btn = CreateFrame("Button", nil, B.listChrome, "UIPanelButtonTemplate")
-    btn:SetSize(ids[i] == "all" and 64 or 78, 20)
-    if prev then btn:SetPoint("LEFT", prev, "RIGHT", 4, 0) else btn:SetPoint("TOPLEFT", x, -4) end
-    btn:SetText(U.L(labels[i]))
-    local id = ids[i]
-    btn:SetScript("OnClick", function() SetFilter(id) end)
-    B.filterBtns[id] = btn
-    prev = btn
-  end
+  local btnH = (T and T.BTN_H) or 22
+
+  B.listTitle = B.listChrome:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  B.listTitle:SetPoint("TOPLEFT", x, -4)
+  B.listTitle:SetJustifyH("LEFT")
+  B.listTitle:SetText(U.L("WORKSHOP_NAV_MATCHING"))
+  if T and T.SetTextColor then T.SetTextColor(B.listTitle, T.GOLD) end
 
   B.createBtn = CreateFrame("Button", nil, B.listChrome, "UIPanelButtonTemplate")
-  B.createBtn:SetSize(130, 20)
+  B.createBtn:SetSize(150, btnH)
   B.createBtn:SetPoint("TOPRIGHT", -4, -4)
   B.createBtn:SetText(U.L("WORKSHOP_NEW"))
+  if T and T.StylePrimaryButton then T.StylePrimaryButton(B.createBtn) end
   B.createBtn:SetScript("OnClick", function()
+    createFromPrefill = false
     EnsureOptInThen(OpenCreate)
   end)
 
   B.listScroll = CreateFrame("ScrollFrame", nil, B.listChrome, "UIPanelScrollFrameTemplate")
   B.listScroll:SetPoint("TOPLEFT", x, -28)
-  B.listScroll:SetPoint("BOTTOMRIGHT", -28, 4)
+  B.listScroll:SetPoint("BOTTOMRIGHT", -((T and T.SCROLLBAR_W) or 24), 4)
   B.listChild = CreateFrame("Frame", nil, B.listScroll)
   B.listChild:SetSize(LY.LIST_W, LY.NUM_ROWS * LY.ROW_H)
   B.listScroll:SetScrollChild(B.listChild)
+  B.listScroll:SetScript("OnVerticalScroll", function(self, offset)
+    scrollY = offset or 0
+    PaintBoardVisible()
+  end)
+  B.listScroll:HookScript("OnSizeChanged", function()
+    if B.listChrome and B.listChrome:IsShown() then
+      PaintBoardVisible()
+    end
+  end)
 
   for i = 1, LY.NUM_ROWS do
-    local row = CreateFrame("Button", nil, B.listChild)
-    row:SetHeight(LY.ROW_H - 2)
-    row:SetPoint("TOPLEFT", 0, -((i - 1) * LY.ROW_H))
-    row:SetPoint("TOPRIGHT", 0, -((i - 1) * LY.ROW_H))
-    row:RegisterForClicks("LeftButtonUp")
-    row._amRowIndex = i
-    row.bg = row:CreateTexture(nil, "BACKGROUND")
-    row.bg:SetAllPoints()
-    PaintRowBg(row.bg, 0.05, 0.06, 0.05, 0.35)
-    row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-    row.icons = {}
-    for ii = 1, LY.ICON_MAX do
-      local tex = row:CreateTexture(nil, "ARTWORK")
-      tex:SetSize(LY.ICON_SZ, LY.ICON_SZ)
-      tex:SetPoint("LEFT", 6 + (ii - 1) * (LY.ICON_SZ + 2), 0)
-      tex:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
-      tex:Hide()
-      row.icons[ii] = tex
-    end
-    row.icon = row.icons[1]
-    row.icon:Show()
-    row.statusFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    row.statusFS:SetPoint("RIGHT", -6, 0)
-    row.statusFS:SetWidth(LY.STATUS_COL_W)
-    row.statusFS:SetJustifyH("RIGHT")
-    row.statusFS:SetWordWrap(false)
-    row.titleFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    row.titleFS:SetPoint("TOPLEFT", row.icon, "TOPRIGHT", 6, 2)
-    row.titleFS:SetWidth(LY.LIST_W - LY.ICON_SZ - LY.STATUS_COL_W - 24)
-    row.titleFS:SetJustifyH("LEFT")
-    row.titleFS:SetWordWrap(false)
-    row.metaFS = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    row.metaFS:SetPoint("BOTTOMLEFT", row.icon, "BOTTOMRIGHT", 6, -2)
-    row.metaFS:SetWidth(LY.LIST_W - LY.ICON_SZ - LY.STATUS_COL_W - 24)
-    row.metaFS:SetJustifyH("LEFT")
-    row.metaFS:SetWordWrap(false)
-    if T and T.SetTextColor then T.SetTextColor(row.metaFS, T.MUTED) end
-    row:SetScript("OnClick", function(self)
-      if self.isSection then return end
-      if self.entryId then ShowDetail(self.entryId) end
-    end)
-    row:Hide()
-    B.rows[i] = row
+    EnsureBoardRow(i)
   end
 
-  B.emptyText = B.listChrome:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  B.emptyText:SetPoint("CENTER")
+  B.emptyText = B.listChrome:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+  B.emptyText:SetPoint("CENTER", B.listScroll, "CENTER", 0, 10)
   B.emptyText:SetText(U.L("WORKSHOP_EMPTY"))
   B.emptyText:Hide()
+
+  B.emptyAllBtn = CreateFrame("Button", nil, B.listChrome, "UIPanelButtonTemplate")
+  B.emptyAllBtn:SetSize(140, btnH)
+  B.emptyAllBtn:SetPoint("TOP", B.emptyText, "BOTTOM", 0, -8)
+  B.emptyAllBtn:SetText(U.L("WORKSHOP_NAV_ALL_OPEN"))
+  B.emptyAllBtn:Hide()
+  B.emptyAllBtn:SetScript("OnClick", function()
+    if UI.ShowWorkshopNav then
+      UI:ShowWorkshopNav("all_open")
+    else
+      SetFilter("all", { resetScroll = true })
+    end
+  end)
 
   -- Detail chrome
   HD.backBtn = CreateFrame("Button", nil, B.detailChrome, "UIPanelButtonTemplate")
@@ -2796,386 +4190,7 @@ function UI.AttachWorkshopBoard(parent)
     HD.deliveryRow = row
   end
 
-  -- Create form: preset → title/kind → item rows (or standing fields)
-  C.frame = CreateFrame("Frame", nil, parent)
-  C.frame:SetAllPoints()
-  C.frame:Hide()
-  local cTitle = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  cTitle:SetPoint("TOPLEFT", x, -4)
-  cTitle:SetText(U.L("WORKSHOP_NEW"))
-
-  local presetIds = { "item", "enchant", "raid", "standing" }
-  local presetKeys = {
-    "WORKSHOP_PRESET_ITEM", "WORKSHOP_PRESET_ENCHANT",
-    "WORKSHOP_PRESET_RAID", "WORKSHOP_PRESET_STANDING",
-  }
-  local presetW = { 108, 108, 90, 100 }
-  local pprev
-  for i = 1, #presetIds do
-    local id = presetIds[i]
-    local btn = CreateFrame("Button", nil, C.frame, "UIPanelButtonTemplate")
-    btn:SetSize(presetW[i] or 100, 20)
-    if pprev then
-      btn:SetPoint("LEFT", pprev, "RIGHT", 4, 0)
-    else
-      btn:SetPoint("TOPLEFT", x, -22)
-    end
-    btn:SetText(U.L(presetKeys[i]))
-    btn:SetScript("OnClick", function()
-      ApplyCreatePreset(id)
-    end)
-    if T and T.StyleButton then T.StyleButton(btn) end
-    C.presetBtns[id] = btn
-    pprev = btn
-  end
-
-  C.titleLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  C.titleLbl:SetPoint("TOPLEFT", x, -48)
-  C.titleLbl:SetText(U.L("WORKSHOP_FIELD_TITLE"))
-  C.titleBox = CreateFrame("EditBox", nil, C.frame, "InputBoxTemplate")
-  C.titleBox:SetSize(420, 20)
-  C.titleBox:SetPoint("TOPLEFT", x + 90, -46)
-  C.titleBox:SetAutoFocus(false)
-  C.enchantPickBtn = CreateFrame("Button", nil, C.frame, "UIPanelButtonTemplate")
-  C.enchantPickBtn:SetSize(100, 20)
-  C.enchantPickBtn:SetPoint("LEFT", C.titleBox, "RIGHT", 6, 0)
-  C.enchantPickBtn:SetText(U.L("WORKSHOP_ENCHANT_PICK"))
-  C.enchantPickBtn:SetScript("OnClick", function()
-    OpenEnchantPicker()
-  end)
-  if T and T.StyleButton then T.StyleButton(C.enchantPickBtn) end
-  C.enchantPickBtn:Hide()
-
-  C.dueLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  C.dueLbl:SetPoint("TOPLEFT", x, -48)
-  C.dueLbl:SetText(U.L("WORKSHOP_FIELD_DUE"))
-  C.dueLbl:Hide()
-  C.dueBox = CreateFrame("EditBox", nil, C.frame, "InputBoxTemplate")
-  C.dueBox:SetSize(120, 20)
-  C.dueBox:SetPoint("TOPLEFT", x + 140, -46)
-  C.dueBox:SetAutoFocus(false)
-  C.dueBox:SetNumeric(true)
-  C.dueBox:Hide()
-
-  C.kindLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  C.kindLbl:SetPoint("TOPLEFT", x, -72)
-  C.kindLbl:SetText(U.L("WORKSHOP_FIELD_KIND"))
-  C.kindHelp = CreateFrame("CheckButton", nil, C.frame, "UICheckButtonTemplate")
-  C.kindHelp:SetPoint("TOPLEFT", x + 86, -68)
-  C.kindHelp:SetChecked(true)
-  C.kindHelpLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  C.kindHelpLbl:SetPoint("LEFT", C.kindHelp, "RIGHT", 2, 0)
-  C.kindHelpLbl:SetText(U.L("WORKSHOP_KIND_HELP"))
-  C.kindOffer = CreateFrame("CheckButton", nil, C.frame, "UICheckButtonTemplate")
-  C.kindOffer:SetPoint("LEFT", C.kindHelpLbl, "RIGHT", 12, 0)
-  C.kindOfferLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  C.kindOfferLbl:SetPoint("LEFT", C.kindOffer, "RIGHT", 2, 0)
-  C.kindOfferLbl:SetText(U.L("WORKSHOP_KIND_OFFER"))
-  C.kindHelp:SetScript("OnClick", function(self)
-    if self:GetChecked() then C.kindOffer:SetChecked(false) end
-  end)
-  C.kindOffer:SetScript("OnClick", function(self)
-    if self:GetChecked() then C.kindHelp:SetChecked(false) end
-  end)
-
-  C.raidCb = CreateFrame("CheckButton", nil, C.frame, "UICheckButtonTemplate")
-  C.raidCb:SetPoint("TOPLEFT", x + 380, -68)
-  C.raidLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  C.raidLbl:SetPoint("LEFT", C.raidCb, "RIGHT", 2, 0)
-  C.raidLbl:SetText(U.L("WORKSHOP_RAID_ENTRY"))
-  C.raidCb:Hide()
-  C.raidLbl:Hide()
-
-  C.symbolLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  C.symbolLbl:SetText(U.L("WORKSHOP_STANDING_SYMBOL"))
-  C.symbolLbl:Hide()
-  C.symbolBtns = {}
-  for i = 1, #STANDING_SYMBOL_KEYS do
-    local key = STANDING_SYMBOL_KEYS[i]
-    local btn = CreateFrame("Button", nil, C.frame)
-    btn:SetSize(22, 22)
-    btn.profKey = key
-    btn.icon = btn:CreateTexture(nil, "ARTWORK")
-    btn.icon:SetAllPoints()
-    btn.icon:SetTexture(StandingSymbolIcon(key))
-    btn.border = btn:CreateTexture(nil, "OVERLAY")
-    btn.border:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
-    btn.border:SetBlendMode("ADD")
-    btn.border:SetPoint("CENTER")
-    btn.border:SetSize(36, 36)
-    btn:SetScript("OnClick", function(self)
-      local k = self.profKey
-      C.profKey = (k and k ~= "") and k or nil
-      MarkStandingSymbols()
-    end)
-    btn:SetScript("OnEnter", function(self)
-      if GameTooltip then
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText(StandingSymbolLabel(self.profKey))
-        GameTooltip:Show()
-      end
-    end)
-    btn:SetScript("OnLeave", function()
-      if GameTooltip and GameTooltip.Hide then GameTooltip:Hide() end
-    end)
-    btn:Hide()
-    C.symbolBtns[i] = btn
-  end
-
-  C.itemsHdr = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  C.itemsHdr:SetText(U.L("WORKSHOP_FIELD_ITEM"))
-  C.qtyHdr = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  C.qtyHdr:SetText(U.L("WORKSHOP_FIELD_QTY"))
-
-  C.suggestFrame = CreateFrame("Frame", nil, C.frame, "BackdropTemplate")
-  C.suggestFrame:SetFrameStrata("DIALOG")
-  C.suggestFrame:SetSize(360, 80)
-  if C.suggestFrame.SetBackdrop then
-    C.suggestFrame:SetBackdrop({
-      bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background-Dark",
-      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-      tile = true, tileSize = 16, edgeSize = 12,
-      insets = { left = 3, right = 3, top = 3, bottom = 3 },
-    })
-  end
-  C.suggestFrame:Hide()
-  C.suggestFrame:EnableMouse(true)
-  C.suggestRows = {}
-  for i = 1, WIS.MAX_SUGGESTIONS do
-    local srow = CreateFrame("Button", nil, C.suggestFrame)
-    srow:SetSize(350, 20)
-    srow:SetPoint("TOPLEFT", 4, -((i - 1) * 20) - 2)
-    srow:RegisterForClicks("LeftButtonUp")
-    srow.icon = srow:CreateTexture(nil, "ARTWORK")
-    srow.icon:SetSize(16, 16)
-    srow.icon:SetPoint("LEFT", 2, 0)
-    srow.nameFS = srow:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    srow.nameFS:SetPoint("LEFT", srow.icon, "RIGHT", 4, 0)
-    srow.nameFS:SetWidth(320)
-    srow.nameFS:SetJustifyH("LEFT")
-    srow:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-    srow:SetScript("OnClick", function(self)
-      if self.itemId then
-        ApplyItemSelection(C.suggestRow or 1, self.itemId, self.nameFS:GetText(), nil)
-      end
-    end)
-    srow:Hide()
-    C.suggestRows[i] = srow
-  end
-
-  for i = 1, MAX_ITEM_ROWS do
-    local row = CreateFrame("Frame", nil, C.frame)
-    row:SetSize(560, ITEM_ROW_H)
-    row.icon = row:CreateTexture(nil, "ARTWORK")
-    row.icon:SetSize(18, 18)
-    row.icon:SetPoint("LEFT", 90, 0)
-    row.icon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
-    row.itemBox = CreateFrame("EditBox", nil, row, "InputBoxTemplate")
-    row.itemBox:SetSize(280, 20)
-    row.itemBox:SetPoint("LEFT", row.icon, "RIGHT", 4, 0)
-    row.itemBox:SetAutoFocus(false)
-    row.qtyBox = CreateFrame("EditBox", nil, row, "InputBoxTemplate")
-    row.qtyBox:SetSize(48, 20)
-    row.qtyBox:SetPoint("LEFT", row.itemBox, "RIGHT", 6, 0)
-    row.qtyBox:SetAutoFocus(false)
-    row.qtyBox:SetNumeric(true)
-    row.qtyBox:SetScript("OnTextChanged", function() UpdateMethodButtons() end)
-    row.removeBtn = CreateFrame("Button", nil, row, "UIPanelButtonTemplate")
-    row.removeBtn:SetSize(22, 20)
-    row.removeBtn:SetPoint("LEFT", row.qtyBox, "RIGHT", 4, 0)
-    row.removeBtn:SetText("x")
-    local idx = i
-    row.removeBtn:SetScript("OnClick", function()
-      if C.lineCount <= 1 then
-        ClearItemRow(C.itemRows[1])
-        UpdateMethodButtons()
-        return
-      end
-      for j = idx, C.lineCount - 1 do
-        local a, b = C.itemRows[j], C.itemRows[j + 1]
-        a.itemId, a.itemLabel = b.itemId, b.itemLabel
-        a.suppressText = true
-        a.itemBox:SetText(b.itemBox:GetText() or "")
-        a.qtyBox:SetText(b.qtyBox:GetText() or "")
-        a.suppressText = false
-        a.icon:SetTexture(b.icon:GetTexture() or "Interface\\Icons\\INV_Misc_QuestionMark")
-      end
-      ClearItemRow(C.itemRows[C.lineCount])
-      SetLineCount(C.lineCount - 1)
-    end)
-    row.itemBox:SetScript("OnTextChanged", function(self)
-      if row.suppressText then return end
-      local text = self:GetText() or ""
-      if not WIS.SelectionStillValid(text, row.itemId, row.itemLabel) then
-        row.itemId = nil
-        row.itemLabel = ""
-        row.icon:SetTexture("Interface\\Icons\\INV_Misc_QuestionMark")
-      end
-      C.suggestRow = idx
-      RefreshSuggest(idx)
-      UpdateMethodButtons()
-    end)
-    row.itemBox:SetScript("OnEnterPressed", function()
-      C.suggestRow = idx
-      if C.suggest and C.suggestHi and C.suggest[C.suggestHi] then
-        SelectSuggestIndex(C.suggestHi)
-        return
-      end
-      local id = WIS.ParseItemId(row.itemBox:GetText() or "")
-      if WIS.IsValidItemId(id) then ApplyItemSelection(idx, id, nil, nil) end
-    end)
-    row.itemBox:SetScript("OnEscapePressed", function(self)
-      if C.suggestFrame and C.suggestFrame:IsShown() then HideSuggest() else self:ClearFocus() end
-    end)
-    row.itemBox:SetScript("OnEditFocusGained", function()
-      C.suggestRow = idx
-    end)
-    if row.itemBox.SetAltArrowKeyMode then row.itemBox:SetAltArrowKeyMode(false) end
-    row.itemBox:SetScript("OnKeyDown", function(self, key)
-      C.suggestRow = idx
-      if not C.suggest or #C.suggest == 0 then return end
-      if key == "UP" then
-        C.suggestHi = (C.suggestHi or 1) - 1
-        if C.suggestHi < 1 then C.suggestHi = #C.suggest end
-        RefreshSuggest(idx)
-      elseif key == "DOWN" then
-        C.suggestHi = (C.suggestHi or 0) + 1
-        if C.suggestHi > #C.suggest then C.suggestHi = 1 end
-        RefreshSuggest(idx)
-      end
-    end)
-    row:Hide()
-    C.itemRows[i] = row
-  end
-
-  C.addItemBtn = CreateFrame("Button", nil, C.frame, "UIPanelButtonTemplate")
-  C.addItemBtn:SetSize(160, 20)
-  C.addItemBtn:SetText(U.L("WORKSHOP_ADD_ITEM"))
-  C.addItemBtn:SetScript("OnClick", function()
-    if C.lineCount >= MAX_ITEM_ROWS then return end
-    SetLineCount(C.lineCount + 1)
-  end)
-
-  C.methodLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  C.methodLbl:SetText(U.L("WORKSHOP_FIELD_METHOD"))
-  C.methodBtn = CreateFrame("Button", nil, C.frame, "UIPanelButtonTemplate")
-  C.methodBtn:SetSize(120, 20)
-  C.methodBtn:SetText(U.L("WORKSHOP_METHOD_MAIL"))
-  C.methodBtn:SetScript("OnClick", function()
-    if C.method == "mail" then
-      C.method = "guildbank"
-    elseif C.method == "guildbank" then
-      C.method = "manual"
-    else
-      C.method = "mail"
-    end
-    UpdateMethodButtons()
-  end)
-
-  C.tabLbl = C.frame:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  C.tabLbl:SetText(U.L("WORKSHOP_FIELD_BANK_TAB"))
-  C.tabBtn = CreateFrame("Button", nil, C.frame, "UIPanelButtonTemplate")
-  C.tabBtn:SetSize(200, 20)
-  C.tabBtn:SetScript("OnClick", function()
-    local n = NumBankTabs()
-    C.tabIndex = (tonumber(C.tabIndex) or 1) + 1
-    if C.tabIndex > n then C.tabIndex = 1 end
-    UpdateMethodButtons()
-  end)
-  C.tabBtn:Hide()
-  C.tabLbl:Hide()
-
-  C.submit = CreateFrame("Button", nil, C.frame, "UIPanelButtonTemplate")
-  C.submit:SetSize(100, 22)
-  C.submit:SetText(U.L("WORKSHOP_PUBLISH"))
-  C.submit:SetScript("OnClick", function()
-    HideSuggest()
-    local preset = C.preset or "item"
-    if (preset == "raid" or preset == "standing") and not CanShowRaidControls() then
-      preset = "item"
-    end
-    local kind = "help"
-    if preset ~= "raid" and preset ~= "standing"
-        and C.kindOffer and C.kindOffer:GetChecked() then
-      kind = "offer"
-    end
-    local noItems = (preset == "standing" or preset == "enchant")
-    local items = noItems and {} or CollectFormItems()
-    if not noItems and #items == 0 then
-      if UI.Print then UI:Print(U.L("WORKSHOP_PRESET_NEED_ITEMS")) end
-      return
-    end
-    local title
-    if preset == "item" then
-      title = AutoTitleFromItems(items)
-      if title == "" then
-        if UI.Print then UI:Print(U.L("WORKSHOP_PRESET_NEED_ITEMS")) end
-        return
-      end
-    else
-      title = C.titleBox and C.titleBox:GetText() or ""
-      if WL.CleanText then title = WL.CleanText(title, WL.MAX_TITLE) end
-      if title == "" then
-        if UI.Print then UI:Print(U.L("WORKSHOP_NEED_TITLE")) end
-        return
-      end
-    end
-    local raidPin = (preset == "raid") and true or nil
-    local dueRaw = (preset == "enchant" and C.dueBox) and tonumber(C.dueBox:GetText()) or nil
-    local profKey = C.profKey
-    if preset == "enchant" then
-      profKey = profKey or "ench"
-    elseif (preset == "item" or preset == "raid") and (not profKey or profKey == "") then
-      profKey = InferProfKeyFromItems(items)
-    end
-    local fields, err = WIS.BuildPublishFields({
-      kind = kind,
-      title = title,
-      body = "",
-      profKey = profKey,
-      recipeId = C.recipeId,
-      items = items,
-      deliveryMethod = (#items > 0) and C.method or nil,
-      tabIndex = C.tabIndex,
-      raidPin = raidPin,
-      dueAt = dueRaw,
-    })
-    if not fields then
-      if err and UI.Print then UI:Print(tostring(err)) end
-      return
-    end
-    if fields.items and #fields.items > 0 and not fields.deliveryMethod then
-      return
-    end
-    if Sync then
-      local e, perr = Sync:Publish(fields)
-      if e and perr == "not_sent" then
-        if UI.Print then UI:Print(U.L("WORKSHOP_NOT_SENT")) end
-        C.profKey, C.recipeId = nil, nil
-        C.frame:Hide()
-        ShowDetail(e.id)
-      elseif e then
-        C.profKey, C.recipeId = nil, nil
-        C.frame:Hide()
-        ShowDetail(e.id)
-      elseif perr == "full" then
-        if UI.Print then UI:Print(U.L("WORKSHOP_BOARD_FULL")) end
-      elseif perr and UI.Print then
-        UI:Print(tostring(perr))
-      end
-    end
-  end)
-  C.cancel = CreateFrame("Button", nil, C.frame, "UIPanelButtonTemplate")
-  C.cancel:SetSize(80, 22)
-  C.cancel:SetPoint("LEFT", C.submit, "RIGHT", 8, 0)
-  C.cancel:SetText(U.L("WORKSHOP_BACK"))
-  C.cancel:SetScript("OnClick", function()
-    HideSuggest()
-    C.frame:Hide()
-    ShowList()
-  end)
-  C.lineCount = 1
-  ApplyCreatePreset("item")
+  F.AttachCreateForm(parent, x)
 
   HD.chatBox = CreateFrame("EditBox", nil, B.detailChrome, "InputBoxTemplate")
   HD.chatBox:SetSize(420, 20)
@@ -3225,6 +4240,15 @@ function UI.AttachWorkshopBoard(parent)
     GR:BindMessage(UI, "WORKSHOP_CHANGED", function()
       if selectedId then UI.RefreshWorkshopDetail() else UI.RefreshWorkshopBoard() end
     end)
+    GR:BindMessage(UI, "GUILD_UPDATE", function()
+      if F.ClearCreateDrafts then F.ClearCreateDrafts() end
+      if C.frame and C.frame:IsShown() then
+        HideSuggest()
+        C.frame:Hide()
+        createFromPrefill = false
+        ShowList()
+      end
+    end)
   end
 
   return B.host
@@ -3260,8 +4284,16 @@ end
 function UI.OpenWorkshopPrefill(opts)
   opts = opts or {}
   EnsureOptInThen(function()
+    if UI.CaptureWorkshopReturnCtx then
+      UI:CaptureWorkshopReturnCtx("search")
+    end
+    createFromPrefill = true
     if UI.ShowTab then UI:ShowTab("prof") end
-    if UI.ShowProfSubTab then UI:ShowProfSubTab("board") end
+    if UI.ShowWorkshopNav then
+      UI:ShowWorkshopNav("matching", { keepScroll = true })
+    elseif UI.ShowProfSubTab then
+      UI:ShowProfSubTab("board")
+    end
     local itemId = tonumber(opts.itemId)
     local items = opts.items
     if (not items or #items == 0) and WIS.IsValidItemId(itemId) then

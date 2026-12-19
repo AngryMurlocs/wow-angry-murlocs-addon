@@ -1,5 +1,12 @@
 # AngryMurlocs Changelog
 
+## Unreleased
+
+- Main window layout cleaned up: workshop left navigation, clearer Overview sections, and tighter Wanted and Settings panels
+- Creating a workshop job is clearer: presets keep separate drafts, Publish sits in the footer, quantities and appointments use plain local fields, and leaving asks before discarding edits
+- Item suggestions close when you pick one
+- Enchant recipe picker no longer errors when opened
+
 ## 1.0.1
 
 - The minimap button shows how many new guild workshop jobs you have not opened yet

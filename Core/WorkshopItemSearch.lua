@@ -226,7 +226,8 @@ function WIS.BuildPublishFields(opts)
       return fields -- appointment (may still be raid-pinned)
     end
   end
-  -- Merge duplicate ids (sum qtys).
+  -- Merge duplicate ids (sum qtys). No silent clamp over MAX_PLEDGE.
+  local maxPledge = (GR.WorkshopLogic and GR.WorkshopLogic.MAX_PLEDGE) or 1000000
   local byId, order = {}, {}
   for i = 1, #raw do
     local row = raw[i]
@@ -240,6 +241,9 @@ function WIS.BuildPublishFields(opts)
         order[#order + 1] = id
       else
         byId[id] = byId[id] + qty
+      end
+      if byId[id] > maxPledge then
+        return nil, "qty_overflow"
       end
     end
   end
