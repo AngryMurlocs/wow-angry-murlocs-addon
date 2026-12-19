@@ -1341,14 +1341,30 @@ local function EnsureCatalog(parent)
     BindCatalogListRows()
   end)
 
+  local function catalogListW()
+    local w = scroll and scroll.GetWidth and scroll:GetWidth() or 0
+    if w and w > 80 then return math.max(100, w - 4) end
+    return 560
+  end
   local child = CreateFrame("Frame", nil, scroll)
-  child:SetSize(560, NUM_LIST_ROWS * LIST_ROW_H)
+  child:SetSize(catalogListW(), NUM_LIST_ROWS * LIST_ROW_H)
   scroll:SetScrollChild(child)
   catalog.listChild = child
+  catalog._amListWidth = catalogListW
+  scroll:HookScript("OnSizeChanged", function()
+    local w = catalogListW()
+    if child then child:SetWidth(w) end
+    if catalog.listRows then
+      for ri = 1, #catalog.listRows do
+        if catalog.listRows[ri] then catalog.listRows[ri]:SetWidth(w) end
+      end
+    end
+  end)
 
+  catalog.listRows = {}
   for i = 1, NUM_LIST_ROWS do
     local row = CreateFrame("Button", nil, child)
-    row:SetSize(560, LIST_ROW_H)
+    row:SetSize(catalogListW(), LIST_ROW_H)
     row:SetPoint("TOPLEFT", 0, -((i - 1) * LIST_ROW_H))
     row:RegisterForClicks("LeftButtonUp")
     local icon = row:CreateTexture(nil, "ARTWORK")
@@ -1396,6 +1412,7 @@ local function EnsureCatalog(parent)
       EnterDetail(self.recipeId)
     end)
     listRows[i] = row
+    catalog.listRows[i] = row
   end
 
   catalog.emptyText = listPane:CreateFontString(nil, "OVERLAY", "GameFontDisable")

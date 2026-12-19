@@ -7,6 +7,18 @@ local T = GR.Theme
 
 T.INSET = 8
 T.GAP = 16
+T.ELEM_GAP = 6
+T.NAV_W = 130
+T.NAV_ROW_H = 30
+T.NAV_ROW_GAP = 2
+T.TAB_H = 30
+T.TAB_Y = -26
+-- Title bar ~26 + tab height + gap before content panels.
+T.CONTENT_TOP = -(26 + 30 + 8) -- -64
+T.JOB_ROW_H = 50
+T.SCROLLBAR_W = 24
+T.FEED_MIN_H = 72
+T.BTN_H = 22
 
 T.BG = { 0.08, 0.09, 0.10, 0.92 }
 T.BG_ALT = { 0.11, 0.12, 0.14, 0.55 }

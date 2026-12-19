@@ -46,12 +46,18 @@ local profSortBy = "online" -- online | name
 local profMemberChrome = {} -- members chrome hidden while catalog / other sub-tab
 local profSearchChrome = {}
 local profSubTab = "members" -- board | members | search
-local profSubBtnMembers
-local profSubBtnSearch
 local membersHost
 local searchHost
--- boardHost + board sub-btn live here to stay under BuildProfPanel's 60-upvalue limit
-local workshopChrome = { boardHost = nil, btnBoard = nil }
+-- boardHost + left nav live here to stay under BuildProfPanel's 60-upvalue limit
+local workshopChrome = {
+  boardHost = nil,
+  nav = nil,
+  body = nil,
+  navBtns = {},
+  activeNav = "matching", -- matching|all_open|mine|archive|members|search
+  titleFS = nil,
+}
+local workshopReturnCtx = nil -- prefill / catalog return: filter, search, scroll
 local searchFilterBox
 local searchProfKey = ""
 local searchRows = {}
@@ -107,9 +113,10 @@ local TAB_TITLES = {
   admin = "TAB_ADMIN",
 }
 
-local GUILD_JOB_ROWS = 3
-local FOR_YOU_ROWS = 3
+local GUILD_JOB_ROWS_MAX = 2
+local FOR_YOU_ROWS_MAX = 2
 local FOR_YOU_ROW_H = 44
+local overviewShowAllMode = nil -- nil | "forYou" | "guildJobs"
 
 -- Hide Admin while the panel is only a placeholder. Keep officer gate for later.
 local ADMIN_TAB_ENABLED = false
@@ -149,8 +156,10 @@ end
 
 local function MakeContentPanel(parent)
   local p = CreateFrame("Frame", nil, parent)
-  p:SetPoint("TOPLEFT", 8, -56)
-  p:SetPoint("BOTTOMRIGHT", -8, 8)
+  local top = (T and T.CONTENT_TOP) or -64
+  local inset = (T and T.INSET) or 8
+  p:SetPoint("TOPLEFT", inset, top)
+  p:SetPoint("BOTTOMRIGHT", -inset, inset)
   p:Hide()
   return p
 end
@@ -578,21 +587,14 @@ local function ApplyBottomLayout()
   local mode = gen.bottomMode or "closed"
   local btnH, btnPad, gap = 20, 8, 4
 
-  if gen.detailsBtn then
-    gen.detailsBtn:ClearAllPoints()
-    gen.detailsBtn:SetPoint("BOTTOMLEFT", generalPanel, "BOTTOMLEFT", T.INSET, btnPad)
-  end
-  if gen.helpBtn then
-    gen.helpBtn:ClearAllPoints()
-    gen.helpBtn:SetPoint("LEFT", gen.detailsBtn, "RIGHT", 6, 0)
-  end
+  -- Details/Hilfe stay top-right (PNG); do not re-anchor to bottom.
   MarkBottomButtons()
 
   if mode == "closed" then
     gen.bottomPanel:Hide()
     gen.feedScroll:ClearAllPoints()
     gen.feedScroll:SetPoint("TOPLEFT", generalPanel, "TOPLEFT", T.INSET, gen.feedTopY or -80)
-    gen.feedScroll:SetPoint("BOTTOMRIGHT", generalPanel, "BOTTOMRIGHT", -28, btnPad + btnH + gap)
+    gen.feedScroll:SetPoint("BOTTOMRIGHT", generalPanel, "BOTTOMRIGHT", -28, btnPad)
     RestoreFeedScroll()
     return
   end
@@ -668,16 +670,16 @@ local function ApplyBottomLayout()
 
   gen.bottomPanel:SetHeight(panelH)
   gen.bottomPanel:ClearAllPoints()
-  gen.bottomPanel:SetPoint("BOTTOMLEFT", generalPanel, "BOTTOMLEFT", T.INSET, btnPad + btnH + gap)
-  gen.bottomPanel:SetPoint("BOTTOMRIGHT", generalPanel, "BOTTOMRIGHT", -T.INSET, btnPad + btnH + gap)
+  gen.bottomPanel:SetPoint("BOTTOMLEFT", generalPanel, "BOTTOMLEFT", T.INSET, btnPad)
+  gen.bottomPanel:SetPoint("BOTTOMRIGHT", generalPanel, "BOTTOMRIGHT", -T.INSET, btnPad)
   gen.bottomPanel:Show()
 
   if gen.feedTopY then
     gen.feedScroll:ClearAllPoints()
     gen.feedScroll:SetPoint("TOPLEFT", generalPanel, "TOPLEFT", T.INSET, gen.feedTopY)
-    gen.feedScroll:SetPoint("BOTTOMRIGHT", generalPanel, "BOTTOMRIGHT", -28, btnPad + btnH + gap + panelH + gap)
+    gen.feedScroll:SetPoint("BOTTOMRIGHT", generalPanel, "BOTTOMRIGHT", -28, btnPad + panelH + gap)
   else
-    gen.feedScroll:SetPoint("BOTTOMRIGHT", generalPanel, "BOTTOMRIGHT", -28, btnPad + btnH + gap + panelH + gap)
+    gen.feedScroll:SetPoint("BOTTOMRIGHT", generalPanel, "BOTTOMRIGHT", -28, btnPad + panelH + gap)
   end
   RestoreFeedScroll()
 end
@@ -928,34 +930,81 @@ end
 
 local function SizeOverviewHost(host, count, maxRows)
   if not host then return end
-  local n = math.max(1, math.min(maxRows, math.max(0, count)))
-  host:SetHeight(n * FOR_YOU_ROW_H)
+  local n = math.max(0, math.min(maxRows, math.max(0, count)))
+  if n == 0 then
+    host:SetHeight(math.max(18, FOR_YOU_ROW_H * 0.5)) -- room for empty label
+  else
+    host:SetHeight(n * FOR_YOU_ROW_H)
+  end
 end
 
---- Re-anchor Für dich + feed under the (possibly shorter) guild-jobs host.
+--- Height budget: controls → feed≥72 → for-you → guild jobs shrink first. Preview rows 0–2.
+local function ComputeOverviewPreviewRows(forYouCount, guildCount)
+  local feedMin = (T and T.FEED_MIN_H) or 72
+  local gap = (T and T.GAP) or 16
+  local inset = (T and T.INSET) or 8
+  local panelH = (generalPanel and generalPanel.GetHeight and generalPanel:GetHeight()) or 380
+  local btnH, btnPad = 20, 8
+  local bottomMode = gen.bottomMode or "closed"
+  local bottomReserve = btnPad + btnH + 4
+  if bottomMode ~= "closed" then
+    bottomReserve = bottomReserve + (gen.bottomPanel and gen.bottomPanel.GetHeight and gen.bottomPanel:GetHeight() or 160) + 4
+  end
+  local headerBlock = 22 + gap -- guild/version/sync
+  local hdrLine = 18
+  local showAllH = 18
+  local avail = panelH - headerBlock - bottomReserve - feedMin - (2 * hdrLine) - (2 * gap) - 16
+  -- Prefer for-you, then guild; shrink guild first.
+  local forYouRows = (forYouCount > 0) and math.min(FOR_YOU_ROWS_MAX, forYouCount) or 0
+  local guildRows = (guildCount > 0) and math.min(GUILD_JOB_ROWS_MAX, guildCount) or 0
+  local need = forYouRows * FOR_YOU_ROW_H + guildRows * FOR_YOU_ROW_H
+  if forYouCount > FOR_YOU_ROWS_MAX then need = need + showAllH end
+  if guildCount > GUILD_JOB_ROWS_MAX then need = need + showAllH end
+  while need > avail and guildRows > 0 do
+    guildRows = guildRows - 1
+    need = need - FOR_YOU_ROW_H
+  end
+  while need > avail and forYouRows > 0 do
+    forYouRows = forYouRows - 1
+    need = need - FOR_YOU_ROW_H
+  end
+  return forYouRows, guildRows, avail
+end
+
+--- Re-anchor: Für dich → Gildenaufträge → Feed.
 local function LayoutOverviewSections()
   if not gen.guildJobHdr or not gen.guildJobHost or not gen.forYouHdr then return end
+  if overviewShowAllMode then return end
   local gap = T.GAP or 16
   local inset = T.INSET or 8
-  local guildY = -22 - gap
+  local topY = -22 - gap
+
+  gen.forYouHdr:ClearAllPoints()
+  gen.forYouHdr:SetPoint("TOPLEFT", inset, topY)
+  if gen.forYouShowAll then
+    gen.forYouShowAll:ClearAllPoints()
+    gen.forYouShowAll:SetPoint("TOPRIGHT", -inset, topY + 2)
+  end
+  if gen.forYouHost then
+    gen.forYouHost:ClearAllPoints()
+    gen.forYouHost:SetPoint("TOPLEFT", inset, topY - 18)
+    gen.forYouHost:SetPoint("TOPRIGHT", -inset, topY - 18)
+  end
+
+  local forYouH = (gen.forYouHost and gen.forYouHost:GetHeight()) or 0
+  local guildY = topY - 18 - forYouH - gap
   gen.guildJobHdr:ClearAllPoints()
   gen.guildJobHdr:SetPoint("TOPLEFT", inset, guildY)
+  if gen.guildJobShowAll then
+    gen.guildJobShowAll:ClearAllPoints()
+    gen.guildJobShowAll:SetPoint("TOPRIGHT", -inset, guildY + 2)
+  end
   gen.guildJobHost:ClearAllPoints()
   gen.guildJobHost:SetPoint("TOPLEFT", inset, guildY - 18)
   gen.guildJobHost:SetPoint("TOPRIGHT", -inset, guildY - 18)
 
-  local guildH = gen.guildJobHost:GetHeight() or FOR_YOU_ROW_H
-  local forYouY = guildY - 18 - guildH - gap
-  gen.forYouHdr:ClearAllPoints()
-  gen.forYouHdr:SetPoint("TOPLEFT", inset, forYouY)
-  if gen.forYouHost then
-    gen.forYouHost:ClearAllPoints()
-    gen.forYouHost:SetPoint("TOPLEFT", inset, forYouY - 18)
-    gen.forYouHost:SetPoint("TOPRIGHT", -inset, forYouY - 18)
-  end
-
-  local forYouH = (gen.forYouHost and gen.forYouHost:GetHeight()) or FOR_YOU_ROW_H
-  local feedHdrY = forYouY - 18 - forYouH - gap
+  local guildH = gen.guildJobHost:GetHeight() or 0
+  local feedHdrY = guildY - 18 - guildH - gap
   if gen.feedHdr then
     gen.feedHdr:ClearAllPoints()
     gen.feedHdr:SetPoint("TOPLEFT", inset, feedHdrY)
@@ -966,33 +1015,77 @@ local function LayoutOverviewSections()
   end
 end
 
+local function OverviewLists()
+  local WL = GR.WorkshopLogic
+  local forYou, guild = {}, {}
+  if not WL then return forYou, guild, WL end
+  local scope = U.GetScopeDB and U.GetScopeDB()
+  if not scope then return forYou, guild, WL end
+  if U.EnsureScopeTable then U.EnsureScopeTable(scope) end
+  local ws = WL.Ensure(scope.workshop)
+  if WL.ListForYou then
+    local me = U.NormalizeName and U.NormalizeName(U.PlayerName and U.PlayerName() or "") or ""
+    forYou = WL.ListForYou(ws, me) or {}
+  end
+  if WL.ListOverviewGuild then
+    guild = WL.ListOverviewGuild(ws) or {}
+  end
+  return forYou, guild, WL
+end
+
+local function PaintOverviewJobRow(row, e, WL, kind)
+  if not row or not e then
+    if row then row.entryId = nil; row:Hide() end
+    return
+  end
+  row.entryId = e.id
+  if kind == "forYou" then
+    local itemId = tonumber(e.itemId)
+    if (not itemId) and type(e.items) == "table" and e.items[1] then
+      itemId = tonumber(e.items[1].itemId)
+    end
+    row.icon:SetTexture(ForYouIcon(itemId))
+    row.titleFS:SetText(OverviewTitle(e))
+    if T and T.SetTextColor then T.SetTextColor(row.titleFS, T.GOLD) end
+    local meKey = WL.CharKey and WL.CharKey(U.PlayerName and U.PlayerName() or "") or ""
+    local mine = e.assignees and meKey and e.assignees[meKey]
+    if e.targetQty and mine then
+      local qty = math.max(0, math.floor(tonumber(mine.pledged) or 0))
+      local name = ForYouItemLabel(itemId)
+      if name == "" then name = string.format(U.L("WORKSHOP_ITEM_ID"), itemId or 0) end
+      row.metaFS:SetText(string.format(U.L("GENERAL_YOUR_PLEDGE"), qty, name))
+    else
+      row.metaFS:SetText(U.L("GENERAL_YOUR_SIGNUP"))
+    end
+  else
+    row.icon:SetTexture(OverviewJobIcon(e))
+    row.titleFS:SetText(OverviewTitle(e))
+    if T and T.SetTextColor then T.SetTextColor(row.titleFS, T.GOLD) end
+    row.metaFS:SetText(OverviewGuildJobMeta(e, WL))
+  end
+  row:Show()
+  LayoutOverviewJobRowText(row)
+end
+
 local function ApplyGuildJobCards()
   if not gen.guildJobRows then return end
-  local WL = GR.WorkshopLogic
-  local list = {}
-  if WL and WL.ListOverviewGuild then
-    local scope = U.GetScopeDB and U.GetScopeDB()
-    if scope then
-      if U.EnsureScopeTable then U.EnsureScopeTable(scope) end
-      local ws = WL.Ensure(scope.workshop)
-      list = WL.ListOverviewGuild(ws) or {}
-    end
-  end
-  SizeOverviewHost(gen.guildJobHost, #list, GUILD_JOB_ROWS)
+  local forYouList, list, WL = OverviewLists()
+  local forYouRows, guildRows = ComputeOverviewPreviewRows(#forYouList, #list)
+  SizeOverviewHost(gen.guildJobHost, #list, guildRows)
   if gen.guildJobEmpty then
     if #list == 0 then gen.guildJobEmpty:Show() else gen.guildJobEmpty:Hide() end
   end
-  for i = 1, GUILD_JOB_ROWS do
+  if gen.guildJobShowAll then
+    if #list > guildRows and guildRows >= 0 and #list > 0 then
+      gen.guildJobShowAll:Show()
+    else
+      gen.guildJobShowAll:Hide()
+    end
+  end
+  for i = 1, GUILD_JOB_ROWS_MAX do
     local row = gen.guildJobRows[i]
-    local e = list[i]
-    if row and e then
-      row.entryId = e.id
-      row.icon:SetTexture(OverviewJobIcon(e))
-      row.titleFS:SetText(OverviewTitle(e))
-      if T and T.SetTextColor then T.SetTextColor(row.titleFS, T.GOLD) end
-      row.metaFS:SetText(OverviewGuildJobMeta(e, WL))
-      row:Show()
-      LayoutOverviewJobRowText(row)
+    if i <= guildRows then
+      PaintOverviewJobRow(row, list[i], WL, "guild")
     elseif row then
       row.entryId = nil
       row:Hide()
@@ -1002,45 +1095,82 @@ end
 
 local function ApplyForYouCards()
   if not gen.forYouRows then return end
-  local WL = GR.WorkshopLogic
-  local list = {}
-  if WL and WL.ListForYou then
-    local scope = U.GetScopeDB and U.GetScopeDB()
-    if scope then
-      if U.EnsureScopeTable then U.EnsureScopeTable(scope) end
-      local ws = WL.Ensure(scope.workshop)
-      local me = U.NormalizeName and U.NormalizeName(U.PlayerName and U.PlayerName() or "") or ""
-      list = WL.ListForYou(ws, me) or {}
-    end
-  end
-  SizeOverviewHost(gen.forYouHost, #list, FOR_YOU_ROWS)
+  local list, guildList, WL = OverviewLists()
+  local forYouRows = ComputeOverviewPreviewRows(#list, #guildList)
+  SizeOverviewHost(gen.forYouHost, #list, forYouRows)
   if gen.forYouEmpty then
     if #list == 0 then gen.forYouEmpty:Show() else gen.forYouEmpty:Hide() end
   end
-  for i = 1, FOR_YOU_ROWS do
+  if gen.forYouShowAll then
+    if #list > forYouRows and #list > 0 then
+      gen.forYouShowAll:Show()
+    else
+      gen.forYouShowAll:Hide()
+    end
+  end
+  for i = 1, FOR_YOU_ROWS_MAX do
     local row = gen.forYouRows[i]
-    local e = list[i]
-    if row and e then
-      row.entryId = e.id
-      local itemId = tonumber(e.itemId)
-      if (not itemId) and type(e.items) == "table" and e.items[1] then
-        itemId = tonumber(e.items[1].itemId)
-      end
-      row.icon:SetTexture(ForYouIcon(itemId))
-      row.titleFS:SetText(OverviewTitle(e))
-      if T and T.SetTextColor then T.SetTextColor(row.titleFS, T.GOLD) end
-      local meKey = WL.CharKey and WL.CharKey(U.PlayerName and U.PlayerName() or "") or ""
-      local mine = e.assignees and meKey and e.assignees[meKey]
-      if e.targetQty and mine then
-        local qty = math.max(0, math.floor(tonumber(mine.pledged) or 0))
-        local name = ForYouItemLabel(itemId)
-        if name == "" then name = string.format(U.L("WORKSHOP_ITEM_ID"), itemId or 0) end
-        row.metaFS:SetText(string.format(U.L("GENERAL_YOUR_PLEDGE"), qty, name))
-      else
-        row.metaFS:SetText(U.L("GENERAL_YOUR_SIGNUP"))
-      end
-      row:Show()
-      LayoutOverviewJobRowText(row)
+    if i <= forYouRows then
+      PaintOverviewJobRow(row, list[i], WL, "forYou")
+    elseif row then
+      row.entryId = nil
+      row:Hide()
+    end
+  end
+end
+
+local function HideOverviewMainSections(hide)
+  local function vis(f, on)
+    if not f then return end
+    if on then f:Show() else f:Hide() end
+  end
+  vis(gen.forYouHdr, not hide)
+  vis(gen.forYouHost, not hide)
+  vis(gen.guildJobHdr, not hide)
+  vis(gen.guildJobHost, not hide)
+  vis(gen.feedHdr, not hide)
+  vis(gen.feedScroll, not hide)
+  if gen.forYouShowAll and hide then gen.forYouShowAll:Hide() end
+  if gen.guildJobShowAll and hide then gen.guildJobShowAll:Hide() end
+end
+
+local function CloseOverviewShowAll()
+  overviewShowAllMode = nil
+  if gen.showAllHost then gen.showAllHost:Hide() end
+  HideOverviewMainSections(false)
+  ApplyForYouCards()
+  ApplyGuildJobCards()
+  LayoutOverviewSections()
+  ApplyFeedLines()
+  if ApplyBottomLayout then ApplyBottomLayout() end
+end
+
+local function OpenOverviewShowAll(mode)
+  mode = (mode == "guildJobs") and "guildJobs" or "forYou"
+  overviewShowAllMode = mode
+  HideOverviewMainSections(true)
+  if not gen.showAllHost then return end
+  gen.showAllHost:Show()
+  local forYouList, guildList, WL = OverviewLists()
+  local list = (mode == "guildJobs") and guildList or forYouList
+  local titleKey = (mode == "guildJobs") and "GENERAL_GUILD_JOBS" or "GENERAL_FOR_YOU"
+  if gen.showAllTitle then gen.showAllTitle:SetText(U.L(titleKey)) end
+  gen.showAllRows = gen.showAllRows or {}
+  local kind = (mode == "guildJobs") and "guild" or "forYou"
+  if gen.showAllChild then
+    gen.showAllChild:SetHeight(math.max(#list, 1) * FOR_YOU_ROW_H)
+  end
+  for i = 1, math.max(#list, #gen.showAllRows) do
+    local row = gen.showAllRows[i]
+    if not row and gen.MakeShowAllRow and i <= #list then
+      row = gen.MakeShowAllRow(i)
+      gen.showAllRows[i] = row
+    end
+    if row and list[i] then
+      PaintOverviewJobRow(row, list[i], WL, kind)
+      row:ClearAllPoints()
+      row:SetPoint("TOPLEFT", 0, -((i - 1) * FOR_YOU_ROW_H))
+      row:SetPoint("TOPRIGHT", 0, -((i - 1) * FOR_YOU_ROW_H))
     elseif row then
       row.entryId = nil
       row:Hide()
@@ -1273,41 +1403,27 @@ local function BuildGeneralPanel(parent)
     return row
   end
 
-  -- B) Guild jobs (raid / standing — visible to everyone)
-  local guildY = -22 - T.GAP
-  gen.guildJobHdr = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  gen.guildJobHdr:SetPoint("TOPLEFT", T.INSET, guildY)
-  gen.guildJobHdr:SetText(U.L("GENERAL_GUILD_JOBS"))
-  T.SetTextColor(gen.guildJobHdr, T.GOLD)
-
-  gen.guildJobHost = CreateFrame("Frame", nil, parent)
-  gen.guildJobHost:SetPoint("TOPLEFT", T.INSET, guildY - 18)
-  gen.guildJobHost:SetPoint("TOPRIGHT", -T.INSET, guildY - 18)
-  gen.guildJobHost:SetHeight(GUILD_JOB_ROWS * FOR_YOU_ROW_H)
-
-  gen.guildJobRows = {}
-  for i = 1, GUILD_JOB_ROWS do
-    gen.guildJobRows[i] = MakeOverviewJobRow(gen.guildJobHost, i)
-  end
-
-  gen.guildJobEmpty = gen.guildJobHost:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-  gen.guildJobEmpty:SetPoint("TOPLEFT", 4, -4)
-  gen.guildJobEmpty:SetText(U.L("GENERAL_GUILD_JOBS_EMPTY"))
-
-  -- C) For you (workshop pledges only)
-  local forYouY = guildY - 18 - (GUILD_JOB_ROWS * FOR_YOU_ROW_H) - T.GAP
+  -- B) For you (workshop pledges) — then guild jobs — then feed (PNG order)
+  local topY = -22 - T.GAP
   gen.forYouHdr = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-  gen.forYouHdr:SetPoint("TOPLEFT", T.INSET, forYouY)
+  gen.forYouHdr:SetPoint("TOPLEFT", T.INSET, topY)
   gen.forYouHdr:SetText(U.L("GENERAL_FOR_YOU"))
   T.SetTextColor(gen.forYouHdr, T.GOLD)
 
+  gen.forYouShowAll = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+  gen.forYouShowAll:SetSize(110, 18)
+  gen.forYouShowAll:SetPoint("TOPRIGHT", -T.INSET, topY + 2)
+  gen.forYouShowAll:SetText(U.L("GENERAL_SHOW_ALL"))
+  gen.forYouShowAll:Hide()
+  gen.forYouShowAll:SetScript("OnClick", function() OpenOverviewShowAll("forYou") end)
+
   gen.forYouHost = CreateFrame("Frame", nil, parent)
-  gen.forYouHost:SetPoint("TOPLEFT", T.INSET, forYouY - 18)
-  gen.forYouHost:SetPoint("TOPRIGHT", -T.INSET, forYouY - 18)
-  gen.forYouHost:SetHeight(FOR_YOU_ROWS * FOR_YOU_ROW_H)
+  gen.forYouHost:SetPoint("TOPLEFT", T.INSET, topY - 18)
+  gen.forYouHost:SetPoint("TOPRIGHT", -T.INSET, topY - 18)
+  gen.forYouHost:SetHeight(FOR_YOU_ROWS_MAX * FOR_YOU_ROW_H)
 
   gen.forYouRows = {}
-  for i = 1, FOR_YOU_ROWS do
+  for i = 1, FOR_YOU_ROWS_MAX do
     gen.forYouRows[i] = MakeOverviewJobRow(gen.forYouHost, i)
   end
 
@@ -1315,8 +1431,61 @@ local function BuildGeneralPanel(parent)
   gen.forYouEmpty:SetPoint("TOPLEFT", 4, -4)
   gen.forYouEmpty:SetText(U.L("GENERAL_FOR_YOU_EMPTY"))
 
-  -- D) Guild news feed (existing PushActivity pipeline)
-  local feedHdrY = forYouY - 18 - (FOR_YOU_ROWS * FOR_YOU_ROW_H) - T.GAP
+  local guildY = topY - 18 - (FOR_YOU_ROWS_MAX * FOR_YOU_ROW_H) - T.GAP
+  gen.guildJobHdr = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  gen.guildJobHdr:SetPoint("TOPLEFT", T.INSET, guildY)
+  gen.guildJobHdr:SetText(U.L("GENERAL_GUILD_JOBS"))
+  T.SetTextColor(gen.guildJobHdr, T.GOLD)
+
+  gen.guildJobShowAll = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+  gen.guildJobShowAll:SetSize(110, 18)
+  gen.guildJobShowAll:SetPoint("TOPRIGHT", -T.INSET, guildY + 2)
+  gen.guildJobShowAll:SetText(U.L("GENERAL_SHOW_ALL"))
+  gen.guildJobShowAll:Hide()
+  gen.guildJobShowAll:SetScript("OnClick", function() OpenOverviewShowAll("guildJobs") end)
+
+  gen.guildJobHost = CreateFrame("Frame", nil, parent)
+  gen.guildJobHost:SetPoint("TOPLEFT", T.INSET, guildY - 18)
+  gen.guildJobHost:SetPoint("TOPRIGHT", -T.INSET, guildY - 18)
+  gen.guildJobHost:SetHeight(GUILD_JOB_ROWS_MAX * FOR_YOU_ROW_H)
+
+  gen.guildJobRows = {}
+  for i = 1, GUILD_JOB_ROWS_MAX do
+    gen.guildJobRows[i] = MakeOverviewJobRow(gen.guildJobHost, i)
+  end
+
+  gen.guildJobEmpty = gen.guildJobHost:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+  gen.guildJobEmpty:SetPoint("TOPLEFT", 4, -4)
+  gen.guildJobEmpty:SetText(U.L("GENERAL_GUILD_JOBS_EMPTY"))
+
+  -- Show-all subview (ListForYou / ListOverviewGuild — not board filters)
+  gen.showAllHost = CreateFrame("Frame", nil, parent)
+  gen.showAllHost:SetAllPoints()
+  gen.showAllHost:Hide()
+  gen.showAllBack = CreateFrame("Button", nil, gen.showAllHost, "UIPanelButtonTemplate")
+  gen.showAllBack:SetSize(120, 22)
+  gen.showAllBack:SetPoint("TOPLEFT", T.INSET, -4)
+  gen.showAllBack:SetText(U.L("GENERAL_SHOW_ALL_BACK"))
+  gen.showAllBack:SetScript("OnClick", CloseOverviewShowAll)
+  gen.showAllTitle = gen.showAllHost:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+  gen.showAllTitle:SetPoint("LEFT", gen.showAllBack, "RIGHT", 12, 0)
+  T.SetTextColor(gen.showAllTitle, T.GOLD)
+  gen.showAllScroll = CreateFrame("ScrollFrame", nil, gen.showAllHost, "UIPanelScrollFrameTemplate")
+  gen.showAllScroll:SetPoint("TOPLEFT", T.INSET, -32)
+  gen.showAllScroll:SetPoint("BOTTOMRIGHT", -28, 36)
+  gen.showAllChild = CreateFrame("Frame", nil, gen.showAllScroll)
+  gen.showAllChild:SetSize(580, 10 * FOR_YOU_ROW_H)
+  gen.showAllScroll:SetScrollChild(gen.showAllChild)
+  gen.showAllRows = {}
+  gen.MakeShowAllRow = function(index)
+    return MakeOverviewJobRow(gen.showAllChild, index)
+  end
+  for i = 1, 10 do
+    gen.showAllRows[i] = gen.MakeShowAllRow(i)
+  end
+
+  -- C) Guild news feed
+  local feedHdrY = guildY - 18 - (GUILD_JOB_ROWS_MAX * FOR_YOU_ROW_H) - T.GAP
   gen.feedHdr = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
   gen.feedHdr:SetPoint("TOPLEFT", T.INSET, feedHdrY)
   gen.feedHdr:SetText(U.L("GENERAL_FEED"))
@@ -1455,6 +1624,7 @@ local function BuildGeneralPanel(parent)
 
   gen.detailsBtn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
   gen.detailsBtn:SetSize(90, 20)
+  gen.detailsBtn:SetPoint("TOPRIGHT", gen.versionText, "TOPLEFT", -8, 2)
   gen.detailsBtn:SetText(U.L("GENERAL_DETAILS"))
   gen.detailsBtn:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -1468,6 +1638,7 @@ local function BuildGeneralPanel(parent)
 
   gen.helpBtn = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
   gen.helpBtn:SetSize(90, 20)
+  gen.helpBtn:SetPoint("RIGHT", gen.detailsBtn, "LEFT", -6, 0)
   gen.helpBtn:SetText(U.L("GENERAL_HELP_BTN"))
   gen.helpBtn:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_TOP")
@@ -1804,13 +1975,69 @@ local function ResetProfFilters()
   UI:RefreshList()
 end
 
-local function MarkProfSubTabs()
-  local mode = profSubTab or "members"
-  if T and T.StyleTabButton then
-    if workshopChrome.btnBoard then T.StyleTabButton(workshopChrome.btnBoard, mode == "board") end
-    T.StyleTabButton(profSubBtnMembers, mode == "members")
-    T.StyleTabButton(profSubBtnSearch, mode == "search")
+local function MarkWorkshopNav()
+  local active = workshopChrome.activeNav or "matching"
+  for id, btn in pairs(workshopChrome.navBtns or {}) do
+    local on = (id == active)
+    btn._amNavActive = on
+    if T and T.StyleNavRow then
+      T.StyleNavRow(btn, on)
+    end
   end
+  if workshopChrome.titleFS then
+    local key = "WORKSHOP_NAV_MATCHING"
+    if active == "all_open" then key = "WORKSHOP_NAV_ALL_OPEN"
+    elseif active == "mine" then key = "WORKSHOP_NAV_MINE"
+    elseif active == "archive" then key = "WORKSHOP_NAV_ARCHIVE"
+    elseif active == "members" then key = "PROF_SUB_MEMBERS"
+    elseif active == "search" then key = "PROF_SUB_SEARCH"
+    end
+    workshopChrome.titleFS:SetText(U.L(key))
+  end
+end
+
+-- Compat: old horizontal sub-tab chrome markers.
+local function MarkProfSubTabs()
+  MarkWorkshopNav()
+end
+
+local function SetWorkshopNavVisible(show)
+  if workshopChrome.nav then
+    if show then workshopChrome.nav:Show() else workshopChrome.nav:Hide() end
+  end
+  if workshopChrome.body then
+    workshopChrome.body:ClearAllPoints()
+    if show and workshopChrome.nav then
+      local gap = (T and T.GAP) or 16
+      workshopChrome.body:SetPoint("TOPLEFT", workshopChrome.nav, "TOPRIGHT", gap, 0)
+      workshopChrome.body:SetPoint("BOTTOMRIGHT", 0, 0)
+    else
+      workshopChrome.body:SetPoint("TOPLEFT", 0, 0)
+      workshopChrome.body:SetPoint("BOTTOMRIGHT", 0, 0)
+    end
+  end
+end
+
+function UI.SetWorkshopNavVisible(show)
+  SetWorkshopNavVisible(show and true or false)
+end
+
+local function NavIdToSubFilter(navId)
+  if navId == "members" then return "members", nil end
+  if navId == "search" then return "search", nil end
+  if navId == "all_open" then return "board", "all" end
+  if navId == "mine" then return "board", "mine" end
+  if navId == "archive" then return "board", "done" end
+  return "board", "open" -- matching
+end
+
+local function SubFilterToNavId(subTab, filterId)
+  if subTab == "members" then return "members" end
+  if subTab == "search" then return "search" end
+  if filterId == "all" then return "all_open" end
+  if filterId == "mine" then return "mine" end
+  if filterId == "done" then return "archive" end
+  return "matching"
 end
 
 local function WorkshopUiBag()
@@ -1821,8 +2048,33 @@ local function WorkshopUiBag()
 end
 
 local function PersistProfSubTab(id)
-  local ui = WorkshopUiBag()
-  if ui then ui.lastSubTab = id end
+  local uiBag = WorkshopUiBag()
+  if uiBag then uiBag.lastSubTab = id end
+end
+
+--- Central workshop navigation. Explicit nav wins over saved filter snap.
+-- opts.keepScroll: keep board scroll; opts.fromSnap: loading saved UI (do not reset scroll).
+function UI:ShowWorkshopNav(navId, opts)
+  opts = opts or {}
+  local sub, filt = NavIdToSubFilter(navId)
+  workshopChrome.activeNav = navId or "matching"
+  if self.IsRecipeCatalogOpen and self:IsRecipeCatalogOpen() then
+    self:CloseRecipeCatalog(false)
+  end
+  HideProfFilterPopup()
+  HideProfMenu()
+  HideWhisperMenu()
+  SetWorkshopNavVisible(true)
+  if filt and UI.SetWorkshopFilter then
+    UI.SetWorkshopFilter(filt, {
+      resetScroll = not opts.keepScroll and not opts.fromSnap,
+      skipRefresh = true,
+    })
+  end
+  profSubTab = sub
+  PersistProfSubTab(sub)
+  MarkWorkshopNav()
+  self:RefreshProfSubTab()
 end
 
 local function SavedProfSubTab()
@@ -1898,45 +2150,70 @@ local function WireProfIconButton(btn, row)
 end
 
 local function BuildProfPanel(parent)
-  -- Sub-tabs: board | members (crafters) | search
-  workshopChrome.btnBoard = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-  workshopChrome.btnBoard:SetSize(120, 20)
-  workshopChrome.btnBoard:SetPoint("TOPLEFT", T.INSET, -2)
-  workshopChrome.btnBoard:SetText(U.L("PROF_SUB_BOARD"))
-  workshopChrome.btnBoard:SetScript("OnClick", function()
-    UI:ShowProfSubTab("board")
-  end)
+  local navW = (T and T.NAV_W) or 130
+  local navRowH = (T and T.NAV_ROW_H) or 30
+  local navRowGap = (T and T.NAV_ROW_GAP) or 2
+  local gap = (T and T.GAP) or 16
 
-  profSubBtnMembers = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-  profSubBtnMembers:SetSize(100, 20)
-  profSubBtnMembers:SetPoint("LEFT", workshopChrome.btnBoard, "RIGHT", 4, 0)
-  profSubBtnMembers:SetText(U.L("PROF_SUB_MEMBERS"))
-  profSubBtnMembers:SetScript("OnClick", function()
-    UI:ShowProfSubTab("members")
-  end)
+  workshopChrome.nav = CreateFrame("Frame", nil, parent)
+  workshopChrome.nav:SetPoint("TOPLEFT", 0, 0)
+  workshopChrome.nav:SetPoint("BOTTOMLEFT", 0, 0)
+  workshopChrome.nav:SetWidth(navW)
 
-  profSubBtnSearch = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
-  profSubBtnSearch:SetSize(110, 20)
-  profSubBtnSearch:SetPoint("LEFT", profSubBtnMembers, "RIGHT", 4, 0)
-  profSubBtnSearch:SetText(U.L("PROF_SUB_SEARCH"))
-  profSubBtnSearch:SetScript("OnClick", function()
-    UI:ShowProfSubTab("search")
-  end)
+  workshopChrome.body = CreateFrame("Frame", nil, parent)
+  workshopChrome.body:SetPoint("TOPLEFT", workshopChrome.nav, "TOPRIGHT", gap, 0)
+  workshopChrome.body:SetPoint("BOTTOMRIGHT", 0, 0)
 
-  workshopChrome.boardHost = CreateFrame("Frame", nil, parent)
-  workshopChrome.boardHost:SetPoint("TOPLEFT", 0, -26)
+  local navY = -4
+  local function NavHeader(key)
+    local h = workshopChrome.nav:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
+    h:SetPoint("TOPLEFT", 8, navY - 4)
+    h:SetWidth(navW - 12)
+    h:SetJustifyH("LEFT")
+    h:SetText(U.L(key))
+    if T and T.SetTextColor and T.MUTED then T.SetTextColor(h, T.MUTED) end
+    navY = navY - 18
+    return h
+  end
+  local function NavButton(id, key)
+    local b = CreateFrame("Button", nil, workshopChrome.nav)
+    b:SetSize(navW - 4, navRowH)
+    b:SetPoint("TOPLEFT", 2, navY)
+    b._amNavText = U.L(key)
+    b:RegisterForClicks("LeftButtonUp")
+    b:SetScript("OnClick", function()
+      UI:ShowWorkshopNav(id)
+    end)
+    if T and T.WireNavRowHover then T.WireNavRowHover(b) end
+    if T and T.StyleNavRow then T.StyleNavRow(b, false) end
+    workshopChrome.navBtns[id] = b
+    navY = navY - (navRowH + navRowGap)
+    return b
+  end
+  NavHeader("WORKSHOP_NAV_SECTION_JOBS")
+  NavButton("matching", "WORKSHOP_NAV_MATCHING")
+  NavButton("all_open", "WORKSHOP_NAV_ALL_OPEN")
+  NavButton("mine", "WORKSHOP_NAV_MINE")
+  NavButton("archive", "WORKSHOP_NAV_ARCHIVE")
+  navY = navY - 8
+  NavHeader("WORKSHOP_NAV_SECTION_CRAFT")
+  NavButton("members", "PROF_SUB_MEMBERS")
+  NavButton("search", "PROF_SUB_SEARCH")
+
+  workshopChrome.boardHost = CreateFrame("Frame", nil, workshopChrome.body)
+  workshopChrome.boardHost:SetPoint("TOPLEFT", 0, 0)
   workshopChrome.boardHost:SetPoint("BOTTOMRIGHT", 0, 0)
   workshopChrome.boardHost:Hide()
   if UI.AttachWorkshopBoard then
     UI.AttachWorkshopBoard(workshopChrome.boardHost)
   end
 
-  membersHost = CreateFrame("Frame", nil, parent)
-  membersHost:SetPoint("TOPLEFT", 0, -26)
+  membersHost = CreateFrame("Frame", nil, workshopChrome.body)
+  membersHost:SetPoint("TOPLEFT", 0, 0)
   membersHost:SetPoint("BOTTOMRIGHT", 0, 0)
 
-  searchHost = CreateFrame("Frame", nil, parent)
-  searchHost:SetPoint("TOPLEFT", 0, -26)
+  searchHost = CreateFrame("Frame", nil, workshopChrome.body)
+  searchHost:SetPoint("TOPLEFT", 0, 0)
   searchHost:SetPoint("BOTTOMRIGHT", 0, 0)
   searchHost:Hide()
 
@@ -2082,12 +2359,26 @@ local function BuildProfPanel(parent)
   scroll:SetPoint("BOTTOMRIGHT", -24, 28)
 
   scrollChild = CreateFrame("Frame", nil, scroll)
-  scrollChild:SetSize(580, NUM_ROWS * ROW_H)
+  local memberListW = function()
+    local w = membersHost and membersHost.GetWidth and membersHost:GetWidth() or 0
+    local sb = (T and T.SCROLLBAR_W) or 24
+    if w and w > 100 then return math.max(120, w - sb - 8) end
+    return 462
+  end
+  scrollChild:SetSize(memberListW(), NUM_ROWS * ROW_H)
   scroll:SetScrollChild(scrollChild)
+  membersHost._amListWidth = memberListW
+  membersHost:HookScript("OnSizeChanged", function()
+    local w = memberListW()
+    if scrollChild then scrollChild:SetWidth(w) end
+    for ri = 1, NUM_ROWS do
+      if rows[ri] then rows[ri]:SetWidth(w) end
+    end
+  end)
 
   for i = 1, NUM_ROWS do
     local row = CreateFrame("Button", nil, scrollChild)
-    row:SetSize(580, ROW_H)
+    row:SetSize(memberListW(), ROW_H)
     row:SetPoint("TOPLEFT", 0, -((i - 1) * ROW_H))
     row:RegisterForClicks("LeftButtonUp")
     row.nameFS = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -2266,7 +2557,20 @@ local function BuildProfPanel(parent)
   sScroll:SetPoint("TOPLEFT", 4, -74)
   sScroll:SetPoint("BOTTOMRIGHT", -24, 28)
   local sChild = CreateFrame("Frame", nil, sScroll)
-  sChild:SetSize(580, SEARCH_NUM_ROWS * SEARCH_ROW_H)
+  local function searchListW()
+    local w = searchHost and searchHost.GetWidth and searchHost:GetWidth() or 0
+    local sb = (T and T.SCROLLBAR_W) or 24
+    if w and w > 100 then return math.max(120, w - sb - 8) end
+    return 462
+  end
+  sChild:SetSize(searchListW(), SEARCH_NUM_ROWS * SEARCH_ROW_H)
+  searchHost:HookScript("OnSizeChanged", function()
+    local w = searchListW()
+    if sChild then sChild:SetWidth(w) end
+    for ri = 1, SEARCH_NUM_ROWS do
+      if searchRows[ri] then searchRows[ri]:SetWidth(w) end
+    end
+  end)
   sScroll:SetScrollChild(sChild)
   searchHost.scroll = sScroll
   searchHost.scrollChild = sChild
@@ -2280,7 +2584,7 @@ local function BuildProfPanel(parent)
 
   for i = 1, SEARCH_NUM_ROWS do
     local row = CreateFrame("Button", nil, sChild)
-    row:SetSize(580, SEARCH_ROW_H)
+    row:SetSize(searchListW(), SEARCH_ROW_H)
     row:SetPoint("TOPLEFT", 0, -((i - 1) * SEARCH_ROW_H))
     row:RegisterForClicks("LeftButtonUp")
     row.icon = row:CreateTexture(nil, "ARTWORK")
@@ -2467,10 +2771,12 @@ local function EnsureFrame()
 
   frame.TitleText:SetText(U.L("WINDOW_TITLE"))
 
+  local tabH = (T and T.TAB_H) or 30
+  local tabY = (T and T.TAB_Y) or -26
   local function TabBtn(id, labelKey, x, w)
     local b = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-    b:SetSize(w or 85, 24)
-    b:SetPoint("TOPLEFT", x, -26)
+    b:SetSize(w or 85, tabH)
+    b:SetPoint("TOPLEFT", x, tabY)
     b:SetText(U.L(labelKey))
     b:SetScript("OnClick", function()
       if activeTab == id then return end
@@ -2479,7 +2785,7 @@ local function EnsureFrame()
     tabBtns[id] = b
     return b
   end
-  -- Overview · Guild Workshop · Wanted · Settings (~640 wide)
+  -- Overview · Guild Workshop · Wanted · Settings (~640 wide); fixed x positions
   TabBtn("general", "TAB_GENERAL", 10, 88)
   TabBtn("prof", "TAB_PROF", 102, 128)
   TabBtn("wanted", "TAB_WANTED", 234, 78)
@@ -2560,10 +2866,12 @@ end
 
 function UI:SetProfBaseListsVisible(visible)
   if visible then
+    SetWorkshopNavVisible(true)
     UpdateProfFilterStatus()
     self:RefreshProfSubTab()
   else
     HideProfFilterPopup()
+    SetWorkshopNavVisible(false)
     if workshopChrome.boardHost then workshopChrome.boardHost:Hide() end
     if membersHost then membersHost:Hide() end
     if searchHost then searchHost:Hide() end
@@ -2658,20 +2966,22 @@ end
 
 function UI:ShowProfSubTab(id)
   if id ~= "search" and id ~= "board" then id = "members" end
-  if self.IsRecipeCatalogOpen and self:IsRecipeCatalogOpen() then
-    self:CloseRecipeCatalog(false)
+  -- Compat entry: map old sub-tab ids onto left-nav targets (keep saved board filter).
+  local navId
+  if id == "search" then
+    navId = "search"
+  elseif id == "members" then
+    navId = "members"
+  else
+    local filt = (UI.GetWorkshopFilter and UI.GetWorkshopFilter()) or "open"
+    navId = SubFilterToNavId("board", filt)
   end
-  profSubTab = id
-  PersistProfSubTab(id)
-  HideProfFilterPopup()
-  HideProfMenu()
-  HideWhisperMenu()
-  MarkProfSubTabs()
-  self:RefreshProfSubTab()
+  self:ShowWorkshopNav(navId, { keepScroll = true })
 end
 
 function UI:RefreshProfSubTab()
-  MarkProfSubTabs()
+  MarkWorkshopNav()
+  SetWorkshopNavVisible(true)
   local mode = profSubTab or "members"
   if workshopChrome.boardHost then workshopChrome.boardHost:Hide() end
   if membersHost then membersHost:Hide() end
@@ -2686,6 +2996,48 @@ function UI:RefreshProfSubTab()
   else
     if membersHost then membersHost:Show() end
     self:RefreshList()
+  end
+end
+
+function UI:CaptureWorkshopReturnCtx(kind)
+  workshopReturnCtx = {
+    kind = kind or "board",
+    nav = workshopChrome.activeNav,
+    subTab = profSubTab,
+    searchText = searchFilterBox and searchFilterBox:GetText() or "",
+    searchScrollY = searchCat and searchCat.scrollY or 0,
+    searchProfKey = searchProfKey,
+    boardScrollY = (UI.GetWorkshopScrollY and UI.GetWorkshopScrollY()) or 0,
+    boardFilter = (UI.GetWorkshopFilter and UI.GetWorkshopFilter()) or "open",
+  }
+end
+
+function UI:RestoreWorkshopReturnCtx()
+  local ctx = workshopReturnCtx
+  workshopReturnCtx = nil
+  if not ctx then
+    if UI.ShowWorkshopNav then UI:ShowWorkshopNav(workshopChrome.activeNav or "matching", { keepScroll = true }) end
+    return
+  end
+  if ctx.kind == "general" then
+    if UI.ShowTab then UI:ShowTab("general") end
+    return
+  end
+  local nav = ctx.nav or SubFilterToNavId(ctx.subTab, ctx.boardFilter)
+  if UI.ShowWorkshopNav then
+    UI:ShowWorkshopNav(nav, { keepScroll = true, fromSnap = true })
+  end
+  if ctx.kind == "search" or nav == "search" then
+    if searchFilterBox then searchFilterBox:SetText(ctx.searchText or "") end
+    searchProfKey = ctx.searchProfKey or ""
+    searchCat.scrollY = ctx.searchScrollY or 0
+    if UI.RefreshSearchList then UI:RefreshSearchList() end
+    if searchHost and searchHost.scroll and searchHost.scroll.SetVerticalScroll then
+      searchHost.scroll:SetVerticalScroll(searchCat.scrollY or 0)
+    end
+  elseif ctx.kind == "board" or nav == "matching" or nav == "all_open" or nav == "mine" or nav == "archive" then
+    if UI.SetWorkshopScrollY then UI.SetWorkshopScrollY(ctx.boardScrollY or 0) end
+    if UI.RefreshWorkshopBoard then UI.RefreshWorkshopBoard() end
   end
 end
 
@@ -3081,12 +3433,16 @@ function UI:ShowTab(id)
       prof:Broadcast(false)
       prof:RequestAll()
     end
-    -- Restore last workshop subtab; default members for first visit.
-    profSubTab = SavedProfSubTab() or "members"
+    -- Restore last workshop nav from snap (sub-tab + board filter).
     if self.IsRecipeCatalogOpen and self:IsRecipeCatalogOpen() then
       self:RefreshRecipeCatalog()
     else
-      self:RefreshProfSubTab()
+      local sub = SavedProfSubTab() or "board"
+      local filt = (UI.GetWorkshopFilter and UI.GetWorkshopFilter()) or "open"
+      if UI.LoadWorkshopUiSnap then UI.LoadWorkshopUiSnap() end
+      filt = (UI.GetWorkshopFilter and UI.GetWorkshopFilter()) or filt
+      local navId = SubFilterToNavId(sub, filt)
+      self:ShowWorkshopNav(navId, { fromSnap = true, keepScroll = true })
     end
   elseif id == "wanted" then
     local wanted = GR:GetModule("Wanted")
