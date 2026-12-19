@@ -340,7 +340,7 @@ function Sync:RefreshRoster()
   if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then
     return self._roster
   end
-  local n = tonumber(GetNumGuildMembers()) or 0
+  local n = tonumber((GetNumGuildMembers())) or 0
   if n < 1 then return self._roster end
   local roster = {}
   for i = 1, n do

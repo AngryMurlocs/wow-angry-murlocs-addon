@@ -1,5 +1,9 @@
 # AngryMurlocs Changelog
 
+## Unreleased
+
+- Wanted and workshop no longer error when the guild roster updates
+
 ## 1.0.2
 
 - Main window layout cleaned up: workshop left navigation, clearer Overview sections, and tighter Wanted and Settings panels

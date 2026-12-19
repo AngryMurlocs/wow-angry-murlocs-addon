@@ -11,7 +11,8 @@ local function check(label, ok, detail)
 end
 local files = { "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/WantedPanel.lua" }
 local function Roster(c, names)
-  c.env.GetNumGuildMembers = function() return #names end
+  -- Real API returns total, online. Online outside 2-36 must not become tonumber base.
+  c.env.GetNumGuildMembers = function() return #names, 40 end
   c.env.GetGuildRosterInfo = function(i) return names[i] end
 end
 local function Has(c, killer)
