@@ -1,6 +1,6 @@
 # AngryMurlocs Changelog
 
-## Unreleased
+## 1.0.3
 
 - Wanted and workshop no longer error when the guild roster updates
 
