@@ -123,5 +123,13 @@ local badId = WIS.BuildPublishFields({
 })
 check("bad item becomes appointment", badId and badId.items == nil and badId.targetQty == nil)
 
+local maxP = (AngryMurlocs.WorkshopLogic and AngryMurlocs.WorkshopLogic.MAX_PLEDGE) or 1000000
+local over, oerr = WIS.BuildPublishFields({
+  title = "over",
+  items = { { itemId = 118, targetQty = maxP }, { itemId = 118, targetQty = 1 } },
+  deliveryMethod = "mail",
+})
+check("merge overflow rejected", over == nil and oerr == "qty_overflow", oerr)
+
 print(string.format("%d failures", fails))
 if fails > 0 then os.exit(1) end

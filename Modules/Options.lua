@@ -37,12 +37,13 @@ local soundPickBtns = {}
 
 local GROUP_GAP = 30
 local HINT_GAP = 8
-local NAV_W = 130
-local NAV_ROW_H = 22
-local SCROLLBAR_W = 24
+local NAV_W = (T and T.NAV_W) or 130
+local NAV_ROW_H = (T and T.NAV_ROW_H) or 30
+local NAV_ROW_GAP = (T and T.NAV_ROW_GAP) or 2
+local SCROLLBAR_W = (T and T.SCROLLBAR_W) or 24
 local TILE_H = 52
 local CB_MIN_H = 26
-local BTN_H = 22
+local BTN_H = (T and T.BTN_H) or 22
 local SLIDER_H = 28
 local LABEL_MIN_H = 14
 
@@ -643,7 +644,7 @@ function Options:AttachPanel(parent)
     if T and T.WireNavRowHover then T.WireNavRowHover(b) end
     if T and T.StyleNavRow then T.StyleNavRow(b, false) end
     optCatBtns[id] = b
-    navY = navY - (NAV_ROW_H + 2)
+    navY = navY - (NAV_ROW_H + NAV_ROW_GAP)
     return b
   end
 

@@ -296,6 +296,16 @@ Client-Build: `/dump GetBuildInfo()` → ________ · Locale: deDE
 
 Client-Build: `/dump GetBuildInfo()` → ________ · Locale: deDE
 
+- [ ] **Create-Layout (Unreleased):** Gold-Titel „Auftrag erstellen“ links; **Zum Brett** rechts oben; Preset-Leiste; **Veröffentlichen** unten rechts (Primary) mit Hinweis links; Formular volle Innenbreite.
+- [ ] **Drafts:** Preset wechseln behält getrennte Entwürfe (Item-Zeilen bleiben beim Wechsel zu Verzauberung/Dauerhaft erhalten); nach Publish / Verwerfen / Gildenwechsel sind Drafts leer.
+- [ ] **Verwerfen:** Dirty-Formular → Popup „Weiter bearbeiten“ / „Verwerfen“; Prefill-Abbrechen nach Verwerfen stellt Kontext wieder her; nach erfolgreichem Publish kein Popup.
+- [ ] **Progressive Felder:** Gegenstand = Hilfe/Angebot (klickbare Labels, kein „Art“-Label) + Item-Scroll + Lieferung immer sichtbar; Verzauberung = Titel + Rezept + Termin none/schedule mit Datum/Uhrzeit (kein Unix); Raid = Titel + Items + Lieferung; Dauerhaft = Titel + 28px-Symbole + Name. Keine toten Lücken.
+- [ ] **Mengen:** [-]/Edit/[+] (Shift ±10, Mausrad); ungültige Menge blockiert Publish ohne stilles Clamp; Counter n/8; dynamische Listenhöhe.
+- [ ] **Suggest:** parent Formular (nicht Scroll-Child); öffnet nach oben bei wenig Platz; schließt bei Item-Scroll; stale nach Tab/Remove ignoriert.
+- [ ] **Rezept wählen (Verzauberung):** ein Klick öffnet Menü ohne Lua-Error (auch bei leerer Gildenliste → Hinweis); Auswahl setzt Titel; Titel ändern löscht recipeId.
+- [ ] Lange Itemnamen + Suggest an EditBox-Breite; Fensterbreite 640 DE/EN: Footer Publish/Cancel und Item-Spalten lesbar; Publish disabled bis Formular gültig.
+- [ ] Prefill aus Rezept → Create → Abbrechen (ggf. nach Discard) kehrt zum vorherigen Kontext zurück (ohne Publish).
+- [ ] **Termin-Anzeige:** Brett/Detail zeigen lokales Datum/Zeit (nicht Unix); überfällig rot, heute gold.
 - [ ] Brett leer: sichtbarer Leerzustand-Text. Mengenauftrag-Zeile zeigt Status/Kontext (frei / Item · Lieferweg).
 - [ ] **Vorlagen beim Erstellen:** Gegenstand + Verzauberung (alle); Raid + Dauerhaft nur Officer (optionale lokale Dev-Datei `WorkshopDevUnlock.lua` ist nicht im Spielerpaket und vergibt keine Rechte). Gegenstand: kein Titel, Anzeige aus Items; **Raid:** Titel bleibt Pflicht, keine Art; Verzauberung: Dropdown Client-Sprache; **Dauerhaft:** Titel, keine Art, Beruf-Symbol (Erze/Kräuter/…) für Brett-Icon.
 - [ ] **Werkstatt-Freigabe / Nachladen:** mit `shareWorkshop` an nach Offline-Phase offenen Auftrag eines anderen sehen (Catchup); ohne Freigabe kein Nachladen. Geschlossene/gelöschte Aufträge bleiben weg.
@@ -310,7 +320,7 @@ Client-Build: `/dump GetBuildInfo()` → ________ · Locale: deDE
 - [ ] **Ersteller:** Detail **Löschen** entfernt den offenen Eintrag (nicht nur Schließen); Peer sieht ihn weg.
 - [ ] **Mitwirkende:** Detail **Zusage zurücknehmen** ohne Lieferung → Zusage weg; nach Teillieferung → Hinweis, Zusage bleibt mindestens Reserved.
 - [ ] **Gegenstand hinzufügen:** zweite Zeile; Publish speichert beide; Detail listet beide.
-- [ ] **Heiltrank per Name:** Treffer mit Icon; Enter/Klick setzt Item; Publish ok. Enter veröffentlicht **nicht**.
+- [ ] **Heiltrank per Name:** Treffer mit Icon; **ein** Klick setzt Item und schließt Suggest; Publish ok. Enter veröffentlicht **nicht**.
 - [ ] **Kraut als Material:** Reagenz aus lokalem Rezept-Cache in der Vorschlagsliste.
 - [ ] **Unbekanntes Item per Link:** Paste setzt interne itemId auch ohne Catalog-Name.
 - [ ] **Suchtext nach Auswahl geändert:** interne itemId weg; Publish als Termin wenn keine gültige Zeile.

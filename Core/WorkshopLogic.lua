@@ -1621,4 +1621,151 @@ function WL.AssignBankDeposit(entries, deposit, preferredEntryId)
   return hits[1].entry, hits[1].match, nil
 end
 
+--- Create-form helpers (pure; no WoW APIs). Used by WorkshopPanel create UI.
+
+--- Display due time + tone for labels. Never returns raw unix in text.
+-- tone: "overdue" | "today" | "future"
+function WL.FormatDueAt(dueAt, now)
+  dueAt = tonumber(dueAt)
+  if not dueAt or dueAt <= 0 then return nil end
+  now = tonumber(now) or 0
+  if type(os) ~= "table" or type(os.date) ~= "function" then
+    return nil
+  end
+  local text = os.date("%d.%m.%Y %H:%M", dueAt)
+  local tone = "future"
+  if now > 0 and dueAt < now then
+    tone = "overdue"
+  elseif now > 0 and os.date("%Y-%m-%d", dueAt) == os.date("%Y-%m-%d", now) then
+    tone = "today"
+  end
+  return text, tone
+end
+
+--- Parse local date/time edit boxes → unix. dateStr TT.MM.JJJJ, timeStr H:MM / HH:M / HH:MM.
+-- err: "bad_date" | "bad_time" | "invalid"
+function WL.ParseLocalDateTime(dateStr, timeStr)
+  dateStr = tostring(dateStr or "")
+  timeStr = tostring(timeStr or "")
+  local d, m, y = dateStr:match("^(%d%d)%.(%d%d)%.(%d%d%d%d)$")
+  if not d then return nil, "bad_date" end
+  local day, month, year = tonumber(d), tonumber(m), tonumber(y)
+  if not day or not month or not year then return nil, "bad_date" end
+  if month < 1 or month > 12 or day < 1 or day > 31 or year < 1970 then
+    return nil, "bad_date"
+  end
+  local hs, ms = timeStr:match("^(%d+):(%d+)$")
+  if not hs then return nil, "bad_time" end
+  local hour, min = tonumber(hs), tonumber(ms)
+  if hour == nil or min == nil then return nil, "bad_time" end
+  if hour < 0 or hour > 23 or min < 0 or min > 59 then return nil, "bad_time" end
+  if type(os) ~= "table" or type(os.time) ~= "function" then
+    return nil, "invalid"
+  end
+  local t = os.time({
+    year = year,
+    month = month,
+    day = day,
+    hour = hour,
+    min = min,
+    sec = 0,
+    isdst = false,
+  })
+  if type(t) ~= "number" or t ~= t then return nil, "invalid" end
+  -- Reject calendar overflow (e.g. 31.02.2024 rolled by os.time).
+  -- Hour/min are not compared: isdst=false can shift wall clock under DST.
+  if type(os.date) == "function" then
+    local back = os.date("*t", t)
+    if not back or back.year ~= year or back.month ~= month or back.day ~= day then
+      return nil, "invalid"
+    end
+  end
+  return t, nil
+end
+
+--- Prefill parts for date/time edit boxes from a unix dueAt.
+function WL.FormatLocalDateTimeParts(dueAt)
+  dueAt = tonumber(dueAt)
+  if not dueAt or dueAt <= 0 then return nil end
+  if type(os) ~= "table" or type(os.date) ~= "function" then return nil end
+  return os.date("%d.%m.%Y", dueAt), os.date("%H:%M", dueAt)
+end
+
+--- Parse create-form qty text. Does NOT clamp over MAX_PLEDGE (caller validates).
+function WL.ParseCreateQty(text)
+  if type(text) == "number" then
+    if text ~= text or math.floor(text) ~= text then return nil end
+    return text
+  end
+  local s = tostring(text or ""):match("^%s*(.-)%s*$")
+  if not s or s == "" then return nil end
+  local n = tonumber(s)
+  if not n or n ~= n or math.floor(n) ~= n then return nil end
+  return n
+end
+
+function WL.IsValidCreateQty(qty)
+  return type(qty) == "number" and qty == qty and math.floor(qty) == qty
+    and qty >= 1 and qty <= WL.MAX_PLEDGE
+end
+
+local function RowHasText(text)
+  return type(text) == "string" and text:find("%S") ~= nil
+end
+
+local function RowHasQtyField(raw)
+  if type(raw) == "number" then return true end
+  if type(raw) == "string" and raw:find("%S") then return true end
+  return false
+end
+
+--- Validate create-form item rows. Merges duplicate itemIds (sum); no silent max clamp.
+-- rows = { { itemId=, qty=, text= }, ... }
+-- ok → items { { itemId, targetQty }, ... }
+-- err → nil, "need_item"|"need_qty"|"need_items"|"qty_overflow", rowIndex|itemId
+function WL.ValidateCreateItemRows(rows)
+  if type(rows) ~= "table" then return nil, "need_items" end
+  local byId = {}
+  local order = {}
+  for i = 1, #rows do
+    local row = rows[i]
+    if type(row) == "table" then
+      local hasText = RowHasText(row.text)
+      local id = tonumber(row.itemId)
+      if id and (id ~= id or id < 1 or math.floor(id) ~= id) then
+        id = nil
+      end
+      local hasQtyField = RowHasQtyField(row.qty)
+      local qty = nil
+      if type(row.qty) == "number" then
+        qty = row.qty
+      elseif type(row.qty) == "string" then
+        qty = WL.ParseCreateQty(row.qty)
+      end
+      if not hasText and not id and not hasQtyField then
+        -- empty row: skip
+      else
+        if not id then return nil, "need_item", i end
+        if not WL.IsValidCreateQty(qty) then return nil, "need_qty", i end
+        if not byId[id] then
+          byId[id] = qty
+          order[#order + 1] = id
+        else
+          byId[id] = byId[id] + qty
+        end
+        if byId[id] > WL.MAX_PLEDGE then
+          return nil, "qty_overflow", id
+        end
+      end
+    end
+  end
+  if #order == 0 then return nil, "need_items" end
+  local items = {}
+  for i = 1, #order do
+    local id = order[i]
+    items[#items + 1] = { itemId = id, targetQty = byId[id] }
+  end
+  return items, nil
+end
+
 return WL

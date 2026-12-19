@@ -294,15 +294,15 @@ function Wanted:AttachPanel(parent)
 
   recentCb = CreateFrame("CheckButton", nil, frame, "UICheckButtonTemplate")
   recentCb:SetSize(24, 24)
-  recentCb:SetPoint("LEFT", sortBtn, "RIGHT", 4, 0)
+  recentCb:SetPoint("LEFT", sortBtn, "RIGHT", 6, 0)
   recentCb:SetScript("OnClick", function(self)
     recentOnly = self:GetChecked() and true or false
     page = 1
     Wanted:Refresh()
   end)
   local recentLabel = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  recentLabel:SetPoint("LEFT", recentCb, "RIGHT", 0, 0)
-  recentLabel:SetWidth(200)
+  recentLabel:SetPoint("LEFT", recentCb, "RIGHT", 2, 0)
+  recentLabel:SetWidth(160)
   recentLabel:SetJustifyH("LEFT")
   recentLabel:SetText(U.L("WANTED_FILTER_RECENT"))
 
@@ -328,13 +328,26 @@ function Wanted:AttachPanel(parent)
   scrollFrame:SetPoint("TOPLEFT", 4, -70)
   scrollFrame:SetPoint("BOTTOMRIGHT", -24, 28)
 
+  local function wantedListW()
+    local w = frame and frame.GetWidth and frame:GetWidth() or 0
+    local sb = (T and T.SCROLLBAR_W) or 24
+    if w and w > 100 then return math.max(120, w - sb - 16) end
+    return 600
+  end
   scrollChild = CreateFrame("Frame", nil, scrollFrame)
-  scrollChild:SetSize(580, PAGE_SIZE * ROW_H)
+  scrollChild:SetSize(wantedListW(), PAGE_SIZE * ROW_H)
   scrollFrame:SetScrollChild(scrollChild)
+  frame:HookScript("OnSizeChanged", function()
+    local w = wantedListW()
+    if scrollChild then scrollChild:SetWidth(w) end
+    for ri = 1, PAGE_SIZE do
+      if rows[ri] then rows[ri]:SetWidth(w) end
+    end
+  end)
 
   for i = 1, PAGE_SIZE do
     local row = CreateFrame("Button", nil, scrollChild)
-    row:SetSize(580, ROW_H)
+    row:SetSize(wantedListW(), ROW_H)
     row:SetPoint("TOPLEFT", 0, -((i - 1) * ROW_H))
     U.BuildColRow(row, WANTED_COLS, ROW_H)
     row:RegisterForClicks("LeftButtonUp")
@@ -474,9 +487,17 @@ function Wanted:Refresh()
     end
   end
 
+  -- Keep detail only when selection is on the current filtered+paginated page.
   if selectedKiller then
-    local still = self:State().wanted[selectedKiller]
-    if not still then
+    local onPage = false
+    for i = first, last do
+      local item = list[i]
+      if item and item.key == selectedKiller then
+        onPage = true
+        break
+      end
+    end
+    if not onPage then
       selectedKiller = nil
       FillDetail(nil)
     else
