@@ -167,7 +167,8 @@ local guildMembers = {}
 
 function Wanted:RefreshGuildMembers()
   if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then return end
-  local fresh, n = {}, tonumber(GetNumGuildMembers()) or 0
+  local fresh = {}
+  local n = tonumber((GetNumGuildMembers())) or 0
   for i = 1, n do
     local name = GetGuildRosterInfo(i)
     local key = type(name) == "string" and U.CharKey(name)
