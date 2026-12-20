@@ -63,6 +63,7 @@ local tests = {
   "Tests/Whisper_test.lua",
   "Tests/ForeverApi_test.lua",
   "Tests/ToastDodge_test.lua",
+  "Tests/GuildRoster_test.lua",
 }
 
 local failed = {}
