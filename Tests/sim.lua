@@ -221,7 +221,12 @@ function Sim:AddClient(name, opts)
   env.GetLocale = function() return "enUS" end
   env.GetNormalizedRealmName = function() return "Realm" end
   env.GetRealmName = function() return "Realm" end
-  env.GetGuildInfo = function() return c.guild end
+  env.GetGuildInfo = function(unit)
+    if unit ~= "player" then
+      error('Usage: GetGuildInfo("unit")', 2)
+    end
+    return c.guild
+  end
   env.IsInGuild = function() return c.guild ~= nil end
   env.UnitFullName = function(unit)
     if unit == "player" then return name, "Realm" end
