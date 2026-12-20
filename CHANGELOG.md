@@ -1,6 +1,6 @@
 # AngryMurlocs Changelog
 
-## Unreleased
+## 1.0.4
 
 - Guild lists and the overview stay responsive when positions, sync status, or workshop jobs arrive
 
