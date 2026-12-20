@@ -10,8 +10,10 @@ R._apiCalls = 0
 
 local function GuildName()
   if type(IsInGuild) == "function" and not IsInGuild() then return nil end
+  if U.PlayerGuildName then return U.PlayerGuildName() end
   if type(GetGuildInfo) == "function" then
-    local name = GetGuildInfo()
+    -- Forever requires a unit token: GetGuildInfo("player").
+    local name = GetGuildInfo("player")
     if type(name) == "string" and name ~= "" then return name end
   end
   return nil

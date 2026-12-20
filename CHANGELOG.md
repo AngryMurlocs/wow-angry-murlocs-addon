@@ -1,5 +1,9 @@
 # AngryMurlocs Changelog
 
+## Unreleased
+
+- Guild roster updates no longer error
+
 ## 1.0.5
 
 - When someone comes online, workshop pledges and Wanted updates arrive completely, and guild lists stay smoother
