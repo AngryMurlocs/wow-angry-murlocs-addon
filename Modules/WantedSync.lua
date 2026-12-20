@@ -188,7 +188,7 @@ function Wanted:RequestSync(mode)
   elseif (store.lastOkAt or 0) > 0 then
     cT = math.max(0, store.lastOkAt - SYNC_DELTA_MARGIN)
   end
-  sync = { state = "pending", mode = mode, pages = 0, received = 0, startedAt = Wanted:Now() }
+  sync = { state = "pending", mode = mode, pages = 0, received = 0, startedAt = Wanted:Now(), emptySenders = {} }
   SetSyncState("pending")
   C_Timer.After(SYNC_COALESCE, function()
     if sync.state ~= "pending" then return end
@@ -200,6 +200,11 @@ end
 -- Two members answered the same request: the one with the lower character key
 -- keeps sending, the other drops its still-queued records.
 local function YieldIfDuplicate(sender, data)
+  -- Empty WSH must not drop queued data records.
+  if (tonumber(data.count) or 0) <= 0 then
+    Wanted._lastYieldPurged = 0
+    return
+  end
   local pk = string.lower(data.requester) .. "|" .. data.reqId
   if not answering[pk] then return end
   local mine, theirs = U.CharKey(U.PlayerName()), U.CharKey(sender)
@@ -215,13 +220,44 @@ local function YieldIfDuplicate(sender, data)
     end
     return false
   end)
+  Wanted._lastYieldPurged = n
   Wanted:Reject("yield", string.format("%s to %s x%d", data.requester, tostring(sender), n))
 end
 
+local EMPTY_WAIT = 8
+local emptyRetryUsed = false
+
+local function NoteEmptySender(sender)
+  sync.emptySenders = sync.emptySenders or {}
+  if sender then sync.emptySenders[sender] = true end
+end
+
+local function EmptyHeardCount()
+  local n = 0
+  for _ in pairs(sync.emptySenders or {}) do n = n + 1 end
+  return n
+end
+
+local FinishEmptyWait
+
 local function OnHeader(sender, data)
-  P.OnHeaderSeen(responder, data.requester, data.reqId)
+  local count = tonumber(data.count) or 0
+  if count > 0 then
+    responder.seenData = responder.seenData or {}
+    responder.seenData[string.lower(data.requester) .. "|" .. data.reqId] = true
+  end
+  P.OnHeaderSeen(responder, data.requester, data.reqId, count)
   YieldIfDuplicate(sender, data)
   if data.reqId ~= sync.reqId or not U.IsSelfName(data.requester) then return end
+  if count <= 0 then NoteEmptySender(sender) end
+  -- A data header wins over an empty answer already being followed.
+  if sync.state == "receiving" and (tonumber(sync.expected) or 0) <= 0 and count > 0 then
+    SetSyncState("receiving", {
+      responder = sender, expected = count, received = BucketCount(sender), emptyWait = false,
+    })
+    ArmTimeout(SYNC_IDLE_TIMEOUT, OnSyncTimeout)
+    return
+  end
   if sync.state == "receiving" and sync.responder and sender ~= sync.responder then
     -- Same tie-break as YieldIfDuplicate: follow the responder that keeps sending.
     local cur, new = U.CharKey(sync.responder), U.CharKey(sender)
@@ -234,20 +270,75 @@ local function OnHeader(sender, data)
   if sync.state ~= "waiting" then return end
   -- Records that beat the header were bucketed per sender; keep this sender's.
   SetSyncState("receiving", { responder = sender, expected = data.count, received = BucketCount(sender) })
-  ArmTimeout(SYNC_IDLE_TIMEOUT, OnSyncTimeout)
+  if count <= 0 then
+    sync.emptyWait = true
+    ArmTimeout(EMPTY_WAIT, function() FinishEmptyWait() end)
+  else
+    ArmTimeout(SYNC_IDLE_TIMEOUT, OnSyncTimeout)
+  end
+end
+
+FinishEmptyWait = function()
+  if sync.state ~= "receiving" and sync.state ~= "waiting" then return end
+  if (tonumber(sync.expected) or 0) > 0 or (sync.received or 0) > 0 then return end
+  local store = SyncStore()
+  local peers = 0
+  if Comm.Peers then peers = Comm:Peers(300) end
+  local roster = GR.GuildRoster and GR.GuildRoster.Snapshot and GR.GuildRoster.Snapshot()
+  if roster and roster.ready then
+    peers = math.max(peers, math.max(0, (roster.n or 0) - 1))
+  end
+  local heard = EmptyHeardCount()
+  -- A silent member may have been busy. Empty is safe only when every
+  -- reachable peer answered empty. Alone in the guild, nobody can answer.
+  local uncertain = peers > 0 and heard < peers
+  if uncertain and not emptyRetryUsed then
+    emptyRetryUsed = true
+    local mode = sync.mode or "delta"
+    -- Keep lastOkAt so the next delta still covers the missed window.
+    SetSyncState("incomplete", { responder = sync.responder })
+    C_Timer.After(1, function()
+      if Wanted:IsSyncBusy() then return end
+      Wanted:RequestSync(mode)
+    end)
+    return
+  end
+  if uncertain then
+    SetSyncState("incomplete", { responder = sync.responder })
+    return
+  end
+  emptyRetryUsed = false
+  if store then
+    store.cursor = nil
+    store.lastOkAt = Wanted:Now()
+  end
+  SetSyncState("done", { responder = sync.responder })
 end
 
 local function OnEnd(sender, data)
   if data.reqId ~= sync.reqId or not U.IsSelfName(data.requester) then return end
   if sync.state ~= "receiving" and sync.state ~= "waiting" then return end
-  if sync.responder and sender ~= sync.responder then return end
-  sync.timerToken = nil
+  if sync.responder and sender ~= sync.responder then
+    if (tonumber(data.count) or 0) <= 0 then NoteEmptySender(sender) end
+    return
+  end
   local store = SyncStore()
   -- Header and end marker both state how many records the page holds; trust the
   -- larger so a lost or lying one cannot lower the bar.
   local expected = math.max(tonumber(sync.expected) or 0, tonumber(data.count) or 0)
   -- Unique validated records from this responder for this request only.
   local received = BucketCount(sender)
+  if expected <= 0 and received <= 0 then
+    NoteEmptySender(sender)
+    sync.expected = 0
+    sync.emptyWait = true
+    if sync.state == "waiting" then
+      SetSyncState("receiving", { responder = sender, expected = 0, received = 0 })
+    end
+    ArmTimeout(EMPTY_WAIT, function() FinishEmptyWait() end)
+    return
+  end
+  sync.timerToken = nil
   if expected > 0 and received < expected then
     -- Short page: do not advance cursor or mark last successful sync.
     SetSyncState("incomplete", { responder = sender, expected = expected, received = received })
@@ -263,6 +354,7 @@ local function OnEnd(sender, data)
     SetSyncState("partial", { responder = sender })
     return
   end
+  emptyRetryUsed = false
   if store then
     store.cursor = nil
     store.lastOkAt = Wanted:Now()
@@ -416,6 +508,12 @@ local function SendResponse(p)
   local req = p.req
   local pageList, more, nT, nK, records = Logic.SyncPage(Wanted:State(), req.cursorT, req.cursorKey,
     SYNC_MAX_RECORDS, { skipOrigin = SkipOwnIfPrivate })
+  local pkSeen = string.lower(p.requester) .. "|" .. tostring(req.reqId)
+  if (records or 0) <= 0 then
+    if responder.seenData and responder.seenData[pkSeen] then
+      return
+    end
+  end
   if Comm:QueueSize("data") + records + 1 > RESPONDER_MAX_QUEUED then
     P.Forget(responder, p)
     Wanted:Reject("busy", "sync response skipped")
@@ -465,12 +563,11 @@ local function OnSyncRequest(sender, req)
   local scopeKey = U.GuildScopeKey and U.GuildScopeKey()
   if not scopeKey then return end
   if req.target ~= "" and not U.SameCharacter(req.target, U.PlayerName()) then return end
-  local _, _, _, _, records = Logic.SyncPage(Wanted:State(), req.cursorT, req.cursorKey,
-    SYNC_MAX_RECORDS, { skipOrigin = SkipOwnIfPrivate })
+  local hasData = Logic.SyncHasData(Wanted:State(), req.cursorT, req.cursorKey, { skipOrigin = SkipOwnIfPrivate })
   local delay
   if req.target ~= "" then
     delay = 0.5
-  elseif records > 0 then
+  elseif hasData then
     delay = 1 + math.random() * 4
   else
     -- Members without data answer last, only if nobody else did.

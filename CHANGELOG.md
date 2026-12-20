@@ -1,5 +1,9 @@
 # AngryMurlocs Changelog
 
+## Unreleased
+
+- When someone comes online, workshop pledges and Wanted updates arrive completely, and guild lists stay smoother
+
 ## 1.0.4
 
 - Guild lists and the overview stay responsive when positions, sync status, or workshop jobs arrive

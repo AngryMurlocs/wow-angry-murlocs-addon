@@ -33,6 +33,12 @@ local function Wall()
 end
 
 local function RosterSnapshot()
+  if Sync._roster then return Sync._roster end
+  local roster = GR.GuildRoster
+  if roster and roster.Refresh then
+    local snap = roster.Refresh()
+    if snap and snap.ready then return snap.members end
+  end
   return Sync._roster
 end
 
@@ -337,23 +343,27 @@ function Sync:RetryPublish(entryId)
 end
 
 function Sync:RefreshRoster()
-  if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then
-    return self._roster
-  end
-  local n = tonumber((GetNumGuildMembers())) or 0
-  if n < 1 then return self._roster end
-  local roster = {}
-  for i = 1, n do
-    local name, _, rankIndex = GetGuildRosterInfo(i)
-    if name and name ~= "" then
-      roster[#roster + 1] = {
-        name = name,
-        rankIndex = tonumber(rankIndex) or 99,
-        officerCapable = false,
-      }
+  local roster
+  if GR.GuildRoster and GR.GuildRoster.Refresh then
+    local snap = GR.GuildRoster.Refresh()
+    if snap and snap.ready then roster = snap.members end
+  elseif type(GetNumGuildMembers) == "function" and type(GetGuildRosterInfo) == "function" then
+    local n = tonumber((GetNumGuildMembers())) or 0
+    if n >= 1 then
+      roster = {}
+      for i = 1, n do
+        local name, _, rankIndex = GetGuildRosterInfo(i)
+        if name and name ~= "" then
+          roster[#roster + 1] = {
+            name = name,
+            rankIndex = tonumber(rankIndex) or 99,
+            officerCapable = false,
+          }
+        end
+      end
     end
   end
-  if #roster > 0 then
+  if roster and #roster > 0 then
     self._roster = roster
     -- Drop tentative pins whose sender is now a known non-officer.
     local ws = Bag()
@@ -775,6 +785,53 @@ function Sync:ConfirmInbound(fields)
   return self:CreditDelivery(d.id, qty, itemId or d.itemId)
 end
 
+local PARK_MAX = 64
+local parked = { pledges = {}, deliveries = {}, credits = {}, n = 0 }
+local catchupSeen = {}
+local catchupWaveUntil = 0
+local catchupReplyAt = {}
+local catchupScheduled = {}
+
+local function NoteCatchup(key)
+  if key and Wall() <= catchupWaveUntil then catchupSeen[key] = true end
+end
+
+local function CatchupCovered(key)
+  return key and catchupSeen[key] == true
+end
+
+local function ParkPush(bucket, row)
+  if parked.n >= PARK_MAX then return end
+  bucket[#bucket + 1] = row
+  parked.n = parked.n + 1
+end
+
+local function PledgedQty(e, member, itemId)
+  if type(e) ~= "table" or type(e.assignees) ~= "table" then return 0, 0 end
+  local a = e.assignees[WL.CharKey(member)]
+  if type(a) ~= "table" then return 0, 0 end
+  itemId = tonumber(itemId)
+  if itemId and itemId > 0 and type(a.byItem) == "table" and a.byItem[itemId] then
+    local slot = a.byItem[itemId]
+    return tonumber(slot.pledged) or 0, tonumber(slot.confirmRev) or 0
+  end
+  return tonumber(a.pledged) or 0, tonumber(a.confirmRev) or 0
+end
+
+local function MarkConfirmRev(e, member, itemId, rev)
+  if type(e) ~= "table" then return end
+  e.assignees = e.assignees or {}
+  local key = WL.CharKey(member)
+  local a = e.assignees[key]
+  if type(a) ~= "table" then return end
+  itemId = tonumber(itemId)
+  if itemId and itemId > 0 and type(a.byItem) == "table" and a.byItem[itemId] then
+    a.byItem[itemId].confirmRev = rev
+  else
+    a.confirmRev = rev
+  end
+end
+
 local function ApplyDeliveryLayer(ws, layer, deliveryId, entryId, member, shipped, received, credited, evidence, method, itemId, sender)
   itemId = tonumber(itemId)
   if itemId and itemId < 1 then itemId = nil end
@@ -805,6 +862,10 @@ local function ApplyDeliveryLayer(ws, layer, deliveryId, entryId, member, shippe
     end
     return
   end
+  local before = ws.deliveries[deliveryId]
+  local bShip = before and tonumber(before.shippedQty) or -1
+  local bRecv = before and tonumber(before.receivedQty) or -1
+  local bCred = before and tonumber(before.creditedQty) or -1
   if layer == "ship" then
     WL.ApplyAction(ws, {
       op = "ship",
@@ -829,6 +890,16 @@ local function ApplyDeliveryLayer(ws, layer, deliveryId, entryId, member, shippe
       itemId = itemId,
     }, sender, RosterSnapshot(), Wall())
   end
+  local after = ws.deliveries[deliveryId]
+  local changed = (not before and after) or (after and (
+    (tonumber(after.shippedQty) or 0) ~= bShip
+    or (tonumber(after.receivedQty) or 0) ~= bRecv
+    or (tonumber(after.creditedQty) or 0) ~= bCred
+  ))
+  if changed then
+    NoteCatchup("del|" .. tostring(deliveryId) .. "|" .. tostring(after.shippedQty or 0)
+      .. "|" .. tostring(after.receivedQty or 0) .. "|" .. tostring(after.creditedQty or 0))
+  end
   local e2 = ws.entries[entryId]
   if e2 and WL.Same(e2.creatorKey, PlayerKey()) then
     local d = ws.deliveries[deliveryId]
@@ -840,12 +911,48 @@ local function ApplyDeliveryLayer(ws, layer, deliveryId, entryId, member, shippe
       }, PlayerKey(), RosterSnapshot(), Wall())
       if creditedD and cerr ~= "noop" then
         TrySend(EncodeCredit(creditedD, e2.revision))
+        changed = true
       end
     end
   end
+  return changed and true or false
 end
 
-local function OnWire(tag, sender, rest)
+local OnWire
+
+local function DrainParked(ws, entryId)
+  local keepP, keepD, keepC = {}, {}, {}
+  for i = 1, #parked.pledges do
+    local row = parked.pledges[i]
+    if row.id == entryId and ws.entries[entryId] then
+      OnWire("WPC", row.sender, row.rest)
+      parked.n = math.max(0, parked.n - 1)
+    else
+      keepP[#keepP + 1] = row
+    end
+  end
+  for i = 1, #parked.deliveries do
+    local row = parked.deliveries[i]
+    if row.entryId == entryId and ws.entries[entryId] then
+      OnWire(row.tag, row.sender, row.rest)
+      parked.n = math.max(0, parked.n - 1)
+    else
+      keepD[#keepD + 1] = row
+    end
+  end
+  for i = 1, #parked.credits do
+    local row = parked.credits[i]
+    if row.entryId == entryId and ws.entries[entryId] then
+      OnWire("WPC", row.sender, row.rest)
+      parked.n = math.max(0, parked.n - 1)
+    else
+      keepC[#keepC + 1] = row
+    end
+  end
+  parked.pledges, parked.deliveries, parked.credits = keepP, keepD, keepC
+end
+
+OnWire = function(tag, sender, rest)
   if not Sync:Allowed() then return end
   local ws = Bag()
   if not ws then return end
@@ -953,8 +1060,13 @@ local function OnWire(tag, sender, rest)
     local layer, deliveryId, entryId, member, shipped, received, credited, evidence, method, itemId =
       rest:match("^([^|]+)|([^|]+)|([^|]+)|([^|]+)|(%d+)|(%d+)|(%d+)|([^|]*)|([^|]*)|(%d+)$")
     if not deliveryId then return end
-    ApplyDeliveryLayer(ws, layer, deliveryId, entryId, member, shipped, received, credited, evidence, method, itemId, sender)
-    GR:SendMessage("WORKSHOP_CHANGED")
+    if not ws.entries[entryId] then
+      ParkPush(parked.deliveries, { tag = "WPD2", sender = sender, rest = rest, entryId = entryId })
+      return
+    end
+    if ApplyDeliveryLayer(ws, layer, deliveryId, entryId, member, shipped, received, credited, evidence, method, itemId, sender) then
+      GR:SendMessage("WORKSHOP_CHANGED")
+    end
     return
   end
 
@@ -979,8 +1091,11 @@ local function OnWire(tag, sender, rest)
     if not id then return end
     rev = tonumber(rev) or 0
     local existing = ws.entries[id]
-    if existing and (tonumber(existing.revision) or 0) >= rev then return end
     if ws.tombstones[id] then return end
+    if existing and (tonumber(existing.revision) or 0) >= rev then
+      DrainParked(ws, id)
+      return
+    end
     local fields = {
       op = "publish",
       id = id,
@@ -1031,7 +1146,9 @@ local function OnWire(tag, sender, rest)
         e.recipeId = ws._pendingRecipe[id]
         ws._pendingRecipe[id] = nil
       end
+      NoteCatchup("job|" .. tostring(id) .. "|" .. tostring(rev))
       GR:SendMessage("WORKSHOP_CHANGED")
+      DrainParked(ws, id)
     end
     return
   end
@@ -1117,7 +1234,15 @@ local function OnWire(tag, sender, rest)
     local creditEntry, creditDelivery, creditedQty, creditRev = rest:match("^([^|]+)|([^|]+)|(%d+)|(%d+)|credit$")
     if creditDelivery then
       local ce = ws.entries[creditEntry]
-      if not ce then return end
+      if not ce then
+        ParkPush(parked.credits, { sender = sender, rest = rest, entryId = creditEntry })
+        return
+      end
+      local d0 = ws.deliveries[creditDelivery]
+      if d0 and (tonumber(d0.creditedQty) or 0) >= (tonumber(creditedQty) or 0) then
+        NoteCatchup("cred|" .. tostring(creditDelivery) .. "|" .. tostring(creditedQty))
+        return
+      end
       local d = ws.deliveries[creditDelivery]
       local qty = tonumber(creditedQty) or 0
       -- Credit arrived before ship notice: build shell from credit fields.
@@ -1163,6 +1288,7 @@ local function OnWire(tag, sender, rest)
         d.pendingCredit = math.max(tonumber(d.pendingCredit) or 0, qty)
       end
       ce.revision = math.max(tonumber(ce.revision) or 0, tonumber(creditRev) or 0)
+      NoteCatchup("cred|" .. tostring(creditDelivery) .. "|" .. tostring(creditedQty))
       GR:SendMessage("WORKSHOP_CHANGED")
       return
     end
@@ -1174,7 +1300,12 @@ local function OnWire(tag, sender, rest)
     itemId = tonumber(itemId)
     if itemId and itemId < 1 then itemId = nil end
     local e = ws.entries[id]
-    if not e then return end
+    if not e then
+      if ok == "ok" or rest:find("|ok|", 1, true) or rest:match("|ok$") then
+        ParkPush(parked.pledges, { id = id, sender = sender, rest = rest })
+      end
+      return
+    end
     -- itemId 0 on full-withdraw confirm: do not resolve to PrimaryItemId.
     if itemId then
       itemId = WL.ResolvePledgeItemId(e, itemId)
@@ -1233,20 +1364,37 @@ local function OnWire(tag, sender, rest)
       end
     end
     if ok == "ok" then
-      if (tonumber(e.revision) or 0) >= rev then
+      local incoming = tonumber(pledged) or 0
+      local cur, seenRev = PledgedQty(e, member, itemId)
+      if seenRev > rev then return end
+      if cur == incoming then
+        local already = seenRev >= rev and (tonumber(e.revision) or 0) >= rev
+        if not already then
+          e.revision = math.max(tonumber(e.revision) or 0, rev)
+        end
+        MarkConfirmRev(e, member, itemId, math.max(seenRev, rev))
+        NoteCatchup("pl|" .. tostring(id) .. "|" .. tostring(WL.CharKey(member) or member) .. "|" .. tostring(itemId or 0)
+          .. "|" .. tostring(incoming) .. "|" .. tostring(rev))
         clearPendingIfCurrent()
         clearMatchingOutbox()
+        if not already then GR:SendMessage("WORKSHOP_CHANGED") end
         return
       end
+      -- Older confirm must not overwrite a newer local amount.
+      if rev < (tonumber(e.revision) or 0) and cur > 0 then return end
+      local beforeRev = tonumber(e.revision) or 0
       local applied = WL.ApplyAction(ws, {
         op = "confirm_pledge",
         id = id,
         memberKey = member,
-        pledged = tonumber(pledged),
+        pledged = incoming,
         itemId = itemId,
       }, e.creatorKey, RosterSnapshot(), Wall())
       if applied then
-        e.revision = rev
+        e.revision = math.max(beforeRev, rev)
+        MarkConfirmRev(e, member, itemId, rev)
+        NoteCatchup("pl|" .. tostring(id) .. "|" .. tostring(WL.CharKey(member) or member) .. "|" .. tostring(itemId or 0)
+          .. "|" .. tostring(incoming) .. "|" .. tostring(rev))
         clearPendingIfCurrent()
         clearMatchingOutbox()
         GR:SendMessage("WORKSHOP_CHANGED")
@@ -1302,7 +1450,11 @@ local function OnWire(tag, sender, rest)
     local layer, deliveryId, entryId, member, shipped, received, credited, evidence, method =
       rest:match("^([^|]+)|([^|]+)|([^|]+)|([^|]+)|(%d+)|(%d+)|(%d+)|([^|]*)|([^|]*)$")
     if not deliveryId then return end
-    ApplyDeliveryLayer(ws, layer, deliveryId, entryId, member, shipped, received, credited, evidence, method, nil, sender)
+    if not ws.entries[entryId] then
+      ParkPush(parked.deliveries, { tag = "WPD", sender = sender, rest = rest, entryId = entryId })
+      return
+    end
+    local changed = ApplyDeliveryLayer(ws, layer, deliveryId, entryId, member, shipped, received, credited, evidence, method, nil, sender)
     -- Late ship fills member on a credit-first shell.
     local d = ws.deliveries[deliveryId]
     if d and d.pendingCredit and d.memberKey and d.memberKey ~= "unknown" then
@@ -1320,9 +1472,10 @@ local function OnWire(tag, sender, rest)
           }, e.creatorKey, RosterSnapshot(), Wall())
         end
         d.pendingCredit = nil
+        changed = true
       end
     end
-    GR:SendMessage("WORKSHOP_CHANGED")
+    if changed then GR:SendMessage("WORKSHOP_CHANGED") end
     return
   end
 
@@ -1352,8 +1505,13 @@ local function OnWire(tag, sender, rest)
         local okOff, why = WL.IsOfficer(RosterSnapshot(), sender)
         if why == "unknown_rank" or not okOff then return end
       end
-      WL.ApplyAction(ws, { op = "remove", id = id }, sender, RosterSnapshot(), Wall())
-      GR:SendMessage("WORKSHOP_CHANGED")
+      local tomb, err = WL.ApplyAction(ws, {
+        op = "remove", id = id, wireRev = tonumber(rev) or 0, received = true,
+      }, sender, RosterSnapshot(), Wall())
+      if tomb and err ~= "noop" then
+        NoteCatchup("tomb|" .. tostring(id) .. "|" .. tostring(tomb.rev or rev))
+        GR:SendMessage("WORKSHOP_CHANGED")
+      end
       return
     end
     local e = ws.entries[id]
@@ -1370,7 +1528,19 @@ local function OnWire(tag, sender, rest)
     -- incomplete reply never means deletion — only explicit WPX tombstones do.
     if WL.Same(sender, PlayerKey()) then return end
     if not Sync:Allowed() then return end
-    Sync:ReplyCatchup(CATCHUP_REPLY_CAP)
+    local now = Wall()
+    catchupWaveUntil = math.max(catchupWaveUntil, now + 16)
+    local who = string.lower(sender or "")
+    if catchupScheduled[who] then return end
+    if (catchupReplyAt[who] or 0) + 8 > now then return end
+    catchupScheduled[who] = true
+    local delay = 1 + math.random() * 4
+    C_Timer.After(delay, function()
+      catchupScheduled[who] = nil
+      if not Sync:Allowed() then return end
+      catchupReplyAt[who] = Wall()
+      Sync:ReplyCatchup(CATCHUP_REPLY_CAP)
+    end)
     return
   end
 
@@ -1395,7 +1565,6 @@ function Sync:ReplyCatchup(limit)
   local ws = Bag()
   if not ws then return 0 end
   local now = Wall()
-  if lastCatchupReplyAt + 8 > now then return 0 end
   limit = math.min(tonumber(limit) or CATCHUP_REPLY_CAP, CATCHUP_REPLY_CAP)
   local n = 0
   local open = {}
@@ -1407,10 +1576,12 @@ function Sync:ReplyCatchup(limit)
   if #open == 0 and (not ws.tombstones or not next(ws.tombstones)) then
     return 0
   end
-  lastCatchupReplyAt = now
   for i = 1, math.min(#open, limit) do
     local e = open[i]
-    TrySend(EncodePublish(e))
+    local jobKey = "job|" .. tostring(e.id) .. "|" .. tostring(e.revision or 0)
+    if not CatchupCovered(jobKey) then
+      TrySend(EncodePublish(e))
+    end
     local recipeWire = EncodeRecipeExt(e.id, e.revision, e.recipeId)
     if recipeWire then TrySend(recipeWire) end
     if type(e.assignees) == "table" then
@@ -1419,11 +1590,19 @@ function Sync:ReplyCatchup(limit)
           if type(a.byItem) == "table" then
             for iid, slot in pairs(a.byItem) do
               if type(slot) == "table" and (tonumber(slot.pledged) or 0) > 0 then
-                TrySend(EncodePledgeSnap(e.id, mk, slot.pledged, e.revision, tonumber(iid)))
+                local pk = "pl|" .. tostring(e.id) .. "|" .. tostring(mk) .. "|" .. tostring(tonumber(iid) or 0)
+                  .. "|" .. tostring(slot.pledged) .. "|" .. tostring(e.revision or 0)
+                if not CatchupCovered(pk) then
+                  TrySend(EncodePledgeSnap(e.id, mk, slot.pledged, e.revision, tonumber(iid)))
+                end
               end
             end
           elseif (tonumber(a.pledged) or 0) > 0 then
-            TrySend(EncodePledgeSnap(e.id, mk, a.pledged, e.revision, 0))
+            local pk = "pl|" .. tostring(e.id) .. "|" .. tostring(mk) .. "|0|"
+              .. tostring(a.pledged) .. "|" .. tostring(e.revision or 0)
+            if not CatchupCovered(pk) then
+              TrySend(EncodePledgeSnap(e.id, mk, a.pledged, e.revision, 0))
+            end
           end
         end
       end
@@ -1433,22 +1612,29 @@ function Sync:ReplyCatchup(limit)
   for _, d in pairs(ws.deliveries or {}) do
     if type(d) == "table" and ws.entries[d.entryId] and ws.entries[d.entryId].status == "open" then
       local e = ws.entries[d.entryId]
-      if e and WL.IsMultiItem(e) then
-        TrySend(EncodeDeliveryV2(d, "ship"))
-      else
-        TrySend(EncodeDelivery(d, "ship"))
-        local di = EncodeDeliveryItem(d)
-        if di then TrySend(di) end
-      end
-      if (tonumber(d.receivedQty) or 0) > 0 or (tonumber(d.creditedQty) or 0) > 0 then
+      local dkey = "del|" .. tostring(d.id) .. "|" .. tostring(d.shippedQty or 0)
+        .. "|" .. tostring(d.receivedQty or 0) .. "|" .. tostring(d.creditedQty or 0)
+      if not CatchupCovered(dkey) then
         if e and WL.IsMultiItem(e) then
-          TrySend(EncodeDeliveryV2(d, "recv"))
+          TrySend(EncodeDeliveryV2(d, "ship"))
         else
-          TrySend(EncodeDelivery(d, "recv"))
+          TrySend(EncodeDelivery(d, "ship"))
+          local di = EncodeDeliveryItem(d)
+          if di then TrySend(di) end
+        end
+        if (tonumber(d.receivedQty) or 0) > 0 or (tonumber(d.creditedQty) or 0) > 0 then
+          if e and WL.IsMultiItem(e) then
+            TrySend(EncodeDeliveryV2(d, "recv"))
+          else
+            TrySend(EncodeDelivery(d, "recv"))
+          end
         end
       end
       if (tonumber(d.creditedQty) or 0) > 0 then
-        TrySend(EncodeCredit(d, e.revision))
+        local ckey = "cred|" .. tostring(d.id) .. "|" .. tostring(d.creditedQty or 0)
+        if not CatchupCovered(ckey) then
+          TrySend(EncodeCredit(d, e.revision))
+        end
       end
     end
   end
@@ -1456,7 +1642,10 @@ function Sync:ReplyCatchup(limit)
   for id, tomb in pairs(ws.tombstones or {}) do
     if tombSent >= 20 then break end
     if type(tomb) == "table" then
-      TrySend(EncodeRemove(id, tomb.rev or 0))
+      local tkey = "tomb|" .. tostring(id) .. "|" .. tostring(tomb.rev or 0)
+      if not CatchupCovered(tkey) then
+        TrySend(EncodeRemove(id, tomb.rev or 0))
+      end
       tombSent = tombSent + 1
     end
   end
@@ -1477,6 +1666,8 @@ function Sync:OnEnable()
     OnWire(tag, sender, rest)
   end)
   GR:BindMessage(self, "GUILD_UPDATE", function()
+    self._roster = nil
+    if GR.GuildRoster and GR.GuildRoster.Reset then GR.GuildRoster.Reset() end
     self:RefreshRoster()
     self:SweepOutbox()
     local mail = GR:GetModule("WorkshopMailTrack")
@@ -1510,14 +1701,16 @@ function Sync:OnEnable()
     local f = CreateFrame and CreateFrame("Frame")
     if f then
       f:SetScript("OnEvent", function(_, event)
-        if event == "GUILD_ROSTER_UPDATE" then
+        if event == "GUILD_ROSTER_UPDATE" or event == "GUILD_RANKS_UPDATE" then
           Sync:RefreshRoster()
         end
       end)
       if U.SafeRegisterEvent then
         U.SafeRegisterEvent(f, "GUILD_ROSTER_UPDATE")
+        U.SafeRegisterEvent(f, "GUILD_RANKS_UPDATE")
       elseif f.RegisterEvent then
         f:RegisterEvent("GUILD_ROSTER_UPDATE")
+        f:RegisterEvent("GUILD_RANKS_UPDATE")
       end
       self._rosterFrame = f
     end
@@ -1527,4 +1720,6 @@ end
 function Sync:OnDisable()
   GR:UnbindMessages(self)
   self._rosterFrame = nil
+  parked = { pledges = {}, deliveries = {}, credits = {}, n = 0 }
+  catchupSeen = {}
 end

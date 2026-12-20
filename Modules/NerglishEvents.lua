@@ -30,40 +30,51 @@ local function SessionPvpKills()
   return tonumber(hk)
 end
 
-local function SnapshotRoster()
-  wipe(knownMembers)
-  if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then
-    return
+local function RosterKeys()
+  local roster = GR.GuildRoster
+  if roster and roster.Refresh then
+    local snap = roster.Refresh()
+    if not snap or not snap.ready then return nil end
+    return snap.byKey
   end
-  local n = GetNumGuildMembers() or 0
+  if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then
+    return nil
+  end
+  local n = tonumber((GetNumGuildMembers())) or 0
+  if n == 0 then return nil end
+  local keys = {}
   for i = 1, n do
     local name = GetGuildRosterInfo(i)
     local key = name and U.CharKey(name)
-    if key then knownMembers[key] = true end
+    if key then keys[key] = { name = name } end
   end
+  return keys
+end
+
+local function SnapshotRoster()
+  wipe(knownMembers)
+  local keys = RosterKeys()
+  if not keys then return end
+  for key in pairs(keys) do knownMembers[key] = true end
 end
 
 local function OnGuildRoster()
-  if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then
-    return
-  end
+  local keys = RosterKeys()
+  if not keys then return end
   if not rosterReady then
-    SnapshotRoster()
+    wipe(knownMembers)
+    for key in pairs(keys) do knownMembers[key] = true end
     rosterReady = true
     return
   end
-  local n = GetNumGuildMembers() or 0
   local seen = {}
   local joined = {}
-  for i = 1, n do
-    local name = GetGuildRosterInfo(i)
-    local key = name and U.CharKey(name)
-    if key then
-      seen[key] = true
-      if not knownMembers[key] then
-        knownMembers[key] = true
-        joined[#joined + 1] = U.ShortName(name)
-      end
+  for key, row in pairs(keys) do
+    seen[key] = true
+    if not knownMembers[key] then
+      knownMembers[key] = true
+      local name = type(row) == "table" and row.name or key
+      joined[#joined + 1] = U.ShortName(name)
     end
   end
   for key in pairs(knownMembers) do
@@ -160,6 +171,12 @@ function Mod:OnEnable()
   if C_GuildInfo and type(C_GuildInfo.GuildRoster) == "function" then
     pcall(C_GuildInfo.GuildRoster)
   end
+
+  GR:BindMessage(self, "GUILD_UPDATE", function()
+    rosterReady = false
+    wipe(knownMembers)
+    if GR.GuildRoster and GR.GuildRoster.Reset then GR.GuildRoster.Reset() end
+  end)
 
   local f = CreateFrame("Frame")
   self._eventFrame = f

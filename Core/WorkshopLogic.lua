@@ -1051,7 +1051,8 @@ function WL.ApplyAction(ws, action, actor, roster, now)
   if op == "remove" then
     local id = tostring(action.id or "")
     local e = ws.entries[id]
-    if not e and not ws.tombstones[id] then return nil, "missing" end
+    local tomb = ws.tombstones[id]
+    local wireRev = tonumber(action.wireRev)
     local reason = "officer_remove"
     if e and Same(e.creatorKey, actor) then
       reason = "creator_remove"
@@ -1060,7 +1061,34 @@ function WL.ApplyAction(ws, action, actor, roster, now)
       if why == "unknown_rank" then return nil, "defer" end
       if not ok then return nil, "not_officer" end
     end
-    local rev = e and (tonumber(e.revision) or 0) or (ws.tombstones[id] and ws.tombstones[id].rev) or 0
+    -- Received delete stores the wire revision. Local delete still bumps by 1.
+    if action.received and wireRev ~= nil then
+      if e and (tonumber(e.revision) or 0) > wireRev then
+        return nil, "stale"
+      end
+      if tomb and (tonumber(tomb.rev) or 0) >= wireRev then
+        return tomb, "noop"
+      end
+      if not e and not tomb and reason ~= "officer_remove" then
+        return nil, "missing"
+      end
+      if not e and not tomb then
+        -- Officer delete before the job is known: remember the wire revision.
+        ws.tombstones[id] = { rev = wireRev, closedAt = now, reason = reason }
+        return ws.tombstones[id], nil
+      end
+      ws.tombstones[id] = { rev = wireRev, closedAt = now, reason = reason }
+      if e then
+        e.removed = true
+        e.status = "cancelled"
+        e.revision = wireRev
+        e.updatedAt = now
+      end
+      ws.entries[id] = nil
+      return ws.tombstones[id], nil
+    end
+    if not e and not tomb then return nil, "missing" end
+    local rev = e and (tonumber(e.revision) or 0) or (tomb and tomb.rev) or 0
     ws.tombstones[id] = { rev = rev + 1, closedAt = now, reason = reason }
     if e then
       e.removed = true
