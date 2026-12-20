@@ -621,6 +621,37 @@ function U.RecoverWantedScopes()
   GR.db._recoveredWantedScopes = true
 end
 
+-- Runtime only. Never stored in SavedVariables.
+-- Matches scope key, realm, and the live table. Import replaces the table
+-- while the key stays the same; a late realm changes identity even when the
+-- club key does not. The marker is written only after a successful fold.
+local scopeFoldMark = nil
+U._scopeFoldCount = 0
+
+local function ScopeFoldReady(scope, key)
+  local realm = U.RealmKey() or ""
+  return scopeFoldMark
+    and scopeFoldMark.scope == scope
+    and scopeFoldMark.key == key
+    and scopeFoldMark.realm == realm
+end
+
+function U.EnsureScopeFolded(scope, key)
+  if type(scope) ~= "table" or type(key) ~= "string" or key == "" then return false end
+  if ScopeFoldReady(scope, key) then return true end
+  local ok = pcall(U.FoldScopeCharacterKeys, scope)
+  if not ok then
+    scopeFoldMark = nil
+    return false
+  end
+  scopeFoldMark = { scope = scope, key = key, realm = U.RealmKey() or "" }
+  return true
+end
+
+function U.ResetScopeFoldMark()
+  scopeFoldMark = nil
+end
+
 function U.GetScopeDB()
   if not GR.db then return nil end
   GR.db.scopes = GR.db.scopes or {}
@@ -634,7 +665,7 @@ function U.GetScopeDB()
     end
     U.EnsureScopeTable(scope)
     U.RefreshGuildDisplayName(scope)
-    U.FoldScopeCharacterKeys(scope)
+    U.EnsureScopeFolded(scope, key)
     return scope
   end
   -- In guild but waiting for club id: no Realm::Guild / empty invent.
@@ -842,6 +873,7 @@ end
 --- wanted → MergeEntryInto; hidden → level/t max; self → MergeWantedSelfBag.
 --- Idempotent. Killer keys inside wantedSelf bags also fold by identity.
 function U.FoldScopeCharacterKeys(scope)
+  U._scopeFoldCount = (U._scopeFoldCount or 0) + 1
   if type(scope) ~= "table" then return end
   local logic = GR.WantedLogic
   if type(scope.wanted) == "table" and logic and logic.MergeEntryInto then
@@ -1090,6 +1122,9 @@ function U.ImportScope(srcKey, expectedDestKey)
   GR.db.scopes[destKey] = draft
   GR.db.scopeImported[srcKey] = destKey
   U.RefreshGuildDisplayName(draft)
+  -- Published table is new even when the guild key did not change.
+  if U.ResetScopeFoldMark then U.ResetScopeFoldMark() end
+  U.EnsureScopeFolded(draft, destKey)
   return true
 end
 
