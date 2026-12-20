@@ -1,6 +1,6 @@
 # AngryMurlocs Changelog
 
-## Unreleased
+## 1.0.5
 
 - When someone comes online, workshop pledges and Wanted updates arrive completely, and guild lists stay smoother
 
