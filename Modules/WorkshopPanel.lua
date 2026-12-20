@@ -1573,8 +1573,37 @@ local function PaintBoardVisible()
   end
 end
 
+local function MainWindowShown()
+  if UI.IsMainWindowShown then return UI:IsMainWindowShown() end
+  return true
+end
+
+local workshopPaintPending = false
+local function ScheduleWorkshopPaint()
+  if not MainWindowShown() then
+    UI._workshopDirty = true
+    return
+  end
+  if workshopPaintPending then return end
+  workshopPaintPending = true
+  C_Timer.After(0.1, function()
+    workshopPaintPending = false
+    if not MainWindowShown() then
+      UI._workshopDirty = true
+      return
+    end
+    UI._workshopDirty = false
+    if selectedId then UI.RefreshWorkshopDetail() else UI.RefreshWorkshopBoard() end
+  end)
+end
+
 function UI.RefreshWorkshopBoard()
+  if not MainWindowShown() then
+    UI._workshopDirty = true
+    return
+  end
   if not B.listChrome or not B.listChrome:IsShown() then return end
+  UI._workshopBoardPaints = (UI._workshopBoardPaints or 0) + 1
   MarkFilters()
   LY.LIST_W = BoardListWidth()
   if B.listTitle then
@@ -1867,7 +1896,12 @@ local function RunPrimary(e, ws, key, itemId)
 end
 
 function UI.RefreshWorkshopDetail()
+  if not MainWindowShown() then
+    UI._workshopDirty = true
+    return
+  end
   if not B.detailChrome or not B.detailChrome:IsShown() or not selectedId then return end
+  UI._workshopDetailPaints = (UI._workshopDetailPaints or 0) + 1
   MarkViews()
   local e = GetEntry(selectedId)
   if not e then
@@ -4238,7 +4272,7 @@ function UI.AttachWorkshopBoard(parent)
 
   if GR.BindMessage and UI then
     GR:BindMessage(UI, "WORKSHOP_CHANGED", function()
-      if selectedId then UI.RefreshWorkshopDetail() else UI.RefreshWorkshopBoard() end
+      ScheduleWorkshopPaint()
     end)
     GR:BindMessage(UI, "GUILD_UPDATE", function()
       if F.ClearCreateDrafts then F.ClearCreateDrafts() end

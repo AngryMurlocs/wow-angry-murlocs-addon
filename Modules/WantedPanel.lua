@@ -20,6 +20,7 @@ local nextBtn
 local emptyText
 local recentCb
 local recentOnly = false
+local recentShownCount = nil
 local selectedKiller = nil
 local detailFrame
 local detailLines = {}
@@ -84,13 +85,18 @@ local function ThreatLabel(level)
   return string.format(U.L("WANTED_THREAT_CELL"), level, U.L("WANTED_RANK_" .. rank.key))
 end
 
+local refreshProfCache = nil
+
 local function ResolveClassFile(killer, entry)
   if entry and entry.classFile then return entry.classFile end
   local pos = GR:GetModule("Positions")
   local p = pos and pos.Get and pos:Get(killer)
   if p and p.classFile then return p.classFile end
-  local prof = GR:GetModule("Professions")
-  local cache = prof and prof.GetAll and prof:GetAll()
+  local cache = refreshProfCache
+  if not cache then
+    local prof = GR:GetModule("Professions")
+    cache = prof and prof.GetAll and prof:GetAll()
+  end
   local pe = cache and cache[killer]
   if pe and pe.classFile then return pe.classFile end
   return nil
@@ -235,6 +241,21 @@ local function EnsureFreshnessTicker()
         freshnessTicker = nil
       end
       return
+    end
+    if recentOnly then
+      local st = Wanted:State()
+      local wanted = st and st.wanted
+      local n = 0
+      if wanted then
+        for _, entry in pairs(wanted) do
+          local tier = SightTier(entry)
+          if tier == "fresh" or tier == "warm" then n = n + 1 end
+        end
+      end
+      if recentShownCount ~= nil and n ~= recentShownCount then
+        Wanted:Refresh()
+        return
+      end
     end
     RefreshAges()
   end)
@@ -428,9 +449,21 @@ function Wanted:AttachPanel(parent)
   return frame
 end
 
+function Wanted:_RecentShownCountForTest()
+  return recentShownCount
+end
+
+function Wanted:_SetRecentOnlyForTest(on)
+  recentOnly = on and true or false
+  page = 1
+end
+
 function Wanted:Refresh()
   if not frame or not self:_PanelShown() then return end
   EnsureFreshnessTicker()
+  local prof = GR:GetModule("Professions")
+  refreshProfCache = prof and prof.GetAll and prof:GetAll() or {}
+  Wanted._profCacheLoads = (Wanted._profCacheLoads or 0) + 1
   local filter = searchBox and searchBox:GetText() or ""
   local list = Logic.Sorted(self:State(), self:Now(), { filter = filter, sortBy = sortBy, includeHidden = true })
   if recentOnly then
@@ -442,6 +475,9 @@ function Wanted:Refresh()
       end
     end
     list = filtered
+    recentShownCount = #list
+  else
+    recentShownCount = nil
   end
 
   local total = #list
@@ -542,6 +578,7 @@ function Wanted:Refresh()
       row:Hide()
     end
   end
+  refreshProfCache = nil
 end
 
 function Wanted:ShowWindow()
@@ -568,7 +605,9 @@ function Wanted:_EnablePanel()
   end)
 
   GR:BindMessage(self, "SYNC_STATUS", function()
-    Wanted:Refresh()
+    if statusText and Wanted:_PanelShown() then
+      statusText:SetText(Wanted:SyncStatusText())
+    end
   end)
 end
 
