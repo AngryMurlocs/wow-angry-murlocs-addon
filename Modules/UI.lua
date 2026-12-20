@@ -3354,6 +3354,10 @@ function UI:GetFrame()
   return EnsureFrame()
 end
 
+function UI:IsMainWindowShown()
+  return frame and frame:IsShown() and true or false
+end
+
 function UI:IsTabShown(id)
   return frame and frame:IsShown() and activeTab == id
 end
@@ -3426,6 +3430,7 @@ function UI:ShowTab(id)
 
   if id == "general" then
     self:RefreshGeneral()
+    UI._workshopDirty = false
   elseif id == "prof" then
     local prof = GR:GetModule("Professions")
     if prof then
@@ -3444,6 +3449,7 @@ function UI:ShowTab(id)
       local navId = SubFilterToNavId(sub, filt)
       self:ShowWorkshopNav(navId, { fromSnap = true, keepScroll = true })
     end
+    UI._workshopDirty = false
   elseif id == "wanted" then
     local wanted = GR:GetModule("Wanted")
     if wanted and wanted.Refresh then
@@ -3533,6 +3539,15 @@ function UI:RefreshList()
       end
     end
   end
+  local onlineByName = {}
+  local function OnlineCached(name)
+    local hit = onlineByName[name]
+    if hit == nil then
+      hit = IsProfOnline(name, me) and true or false
+      onlineByName[name] = hit
+    end
+    return hit
+  end
   for _, name in pairs(bestById) do
     local entry = cache[name]
     if UI.MatchesProfessionFilter(name, entry, {
@@ -3541,14 +3556,15 @@ function UI:RefreshList()
       minSkill = profMinSkill,
       activeOnly = profActiveOnly,
       me = me,
-      isOnline = IsProfOnline,
+      isOnline = OnlineCached,
     }) then
       names[#names + 1] = name
     end
   end
+  -- Online flags are already filled. The comparator must not scan peers.
   table.sort(names, function(a, b)
     if profSortBy == "online" then
-      local oa, ob = IsProfOnline(a, me), IsProfOnline(b, me)
+      local oa, ob = OnlineCached(a), OnlineCached(b)
       if oa ~= ob then return oa end
     end
     return string.lower(U.ShortName(a)) < string.lower(U.ShortName(b))
@@ -3605,7 +3621,7 @@ function UI:RefreshList()
       local entry = cache[name]
       local _, _, _, tip = FormatProfs(entry.list)
       local primary, secondary = SplitPrimarySecondary(entry.list)
-      local online = IsProfOnline(name, me)
+      local online = OnlineCached(name)
       local short = U.ShortName(name)
       if name == me or U.IsSelfName(name) then
         short = U.ShortName(me) .. " (" .. U.L("YOU") .. ")"
@@ -3834,11 +3850,46 @@ function UI:OnEnable()
   end
   GR:BindMessage(self, "SYNC_STATUS", function()
     UI:UpdateSyncButtons()
-    RefreshGeneralIfShown()
+    if UI:IsTabShown("general") then
+      ApplySyncText(WantedModule())
+    end
   end)
   GR:BindMessage(self, "WANTED_CHANGED", RefreshGeneralIfShown)
-  GR:BindMessage(self, "PRIVACY_CHANGED", RefreshGeneralIfShown)
-  GR:BindMessage(self, "WORKSHOP_CHANGED", RefreshGeneralIfShown)
+  GR:BindMessage(self, "PRIVACY_CHANGED", function()
+    if not UI:IsTabShown("general") then return end
+    if gen.detailsShares and GR.db and GR.db.privacy then
+      local p = GR.db.privacy
+      gen.detailsShares:SetText(string.format(U.L("GENERAL_SHARES"),
+        OnOffLabel(p.sharePosition), OnOffLabel(p.shareDeath), OnOffLabel(p.shareProfessions),
+        OnOffLabel(p.shareSightings ~= false), OnOffLabel(p.shareLevelUp)))
+    end
+    ApplyPrivacyButtons()
+    UI:UpdateSyncButtons()
+  end)
+  local workshopOverviewPending = false
+  GR:BindMessage(self, "WORKSHOP_CHANGED", function()
+    if not frame or not frame:IsShown() then
+      UI._workshopDirty = true
+      return
+    end
+    if not UI:IsTabShown("general") then
+      UI._workshopDirty = true
+      return
+    end
+    if workshopOverviewPending then return end
+    workshopOverviewPending = true
+    C_Timer.After(0.1, function()
+      workshopOverviewPending = false
+      if not UI:IsTabShown("general") then
+        UI._workshopDirty = true
+        return
+      end
+      UI._workshopDirty = false
+      ApplyGuildJobCards()
+      ApplyForYouCards()
+      LayoutOverviewSections()
+    end)
+  end)
 end
 
 function UI:OnDisable()

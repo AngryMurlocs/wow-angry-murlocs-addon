@@ -1443,6 +1443,10 @@ function ProfRecipes.InvalidateGuildRecipeIndex()
   INDEX_CACHE_GEN = INDEX_CACHE_GEN + 1
 end
 
+function ProfRecipes.IndexGeneration()
+  return INDEX_CACHE_GEN
+end
+
 -- Search normalize: lowercase, collapse spaces, fold German umlauts (display unchanged).
 function ProfRecipes.NormalizeSearchText(s)
   s = tostring(s or "")
@@ -2879,13 +2883,10 @@ function ProfRecipes:OnRecipeUpdate(sender, data, provenance)
     end
     prev.epoch = prevEpoch
     prev.recvAt = U.WallTime()
-    ProfRecipes.InvalidateGuildRecipeIndex()
-    GR:SendMessage("PROF_RECIPES_CHANGED", owner, data.profKey)
-    if ProfRecipes.EnsureMetaForIds then
-      ProfRecipes.EnsureMetaForIds(data.ids, owner)
-    end
-    if ProfRecipes.EnsureCategoriesForIds then
-      ProfRecipes.EnsureCategoriesForIds(data.ids)
+    -- Receipt only. Content did not change, so the guild index stays valid.
+    GR:SendMessage("PROF_RECIPES_ACK", owner, data.profKey)
+    if ProfRecipes.QueueCatalogResolve then
+      ProfRecipes.QueueCatalogResolve(data.ids, owner)
     end
     return
   end
@@ -2922,11 +2923,8 @@ function ProfRecipes:OnRecipeUpdate(sender, data, provenance)
   end
   ProfRecipes.InvalidateGuildRecipeIndex()
   GR:SendMessage("PROF_RECIPES_CHANGED", owner, data.profKey)
-  if ProfRecipes.EnsureMetaForIds then
-    ProfRecipes.EnsureMetaForIds(data.ids, owner)
-  end
-  if ProfRecipes.EnsureCategoriesForIds then
-    ProfRecipes.EnsureCategoriesForIds(data.ids)
+  if ProfRecipes.QueueCatalogResolve then
+    ProfRecipes.QueueCatalogResolve(data.ids, owner)
   end
 end
 
@@ -3134,6 +3132,7 @@ function ProfRecipes.AbortAllBackgroundWork()
   wipe(catAttempt)
   wipe(catGiveUp)
   wipe(pendingLearn)
+  ProfRecipes.AbortResolveQueue()
 end
 
 local INCOMPLETE_SCAN_WHY = {
@@ -4024,26 +4023,156 @@ function ProfRecipes._DrainCategoryQueue()
   return true, "queued"
 end
 
-function ProfRecipes.EnsureCategoriesForIds(ids)
-  if type(ids) ~= "table" then return 0, {} end
-  local n, missing = 0, {}
+-- Shared resolve queue. One frame does a bounded amount of TradeSkill work.
+local resolveQueue = {}
+local resolveSet = {}
+local resolvePeerHint = nil
+local resolveGen = 0
+local resolveScheduled = false
+local resolveEpoch = nil
+local RESOLVE_PER_FRAME = 8
+local RESOLVE_FRAME_DELAY = 0.05
+ProfRecipes.RESOLVE_PER_FRAME = RESOLVE_PER_FRAME
+
+local function ResolveEpoch()
+  if Comm and Comm.GuildEpoch then return Comm:GuildEpoch() end
+  return 0
+end
+
+local function CategoryCached(recipeId)
+  local meta = ProfRecipes.GetMeta(recipeId)
+  local catId = meta and tonumber(meta.categoryId)
+  local catName = meta and meta.categoryName
+  return catId and catId > 0 and type(catName) == "string" and catName ~= ""
+end
+
+local function EnqueueResolve(ids, peerHint, wantMeta, wantCat)
+  if type(ids) ~= "table" then return end
+  if peerHint then resolvePeerHint = peerHint end
   for i = 1, #ids do
     local id = tonumber(ids[i])
-    if id then
-      if ProfRecipes.EnsureCategoryResolved(id) then
-        n = n + 1
-        DequeueCatId(id)
-        pendingCatReq[id] = nil
-      elseif not catGiveUp[id] then
-        missing[#missing + 1] = id
+    if id and id > 0 then
+      local job = resolveSet[id]
+      if job then
+        if wantMeta then job.meta = true end
+        if wantCat then job.cat = true end
+      else
+        job = { id = id, meta = wantMeta and true or false, cat = wantCat and true or false }
+        resolveSet[id] = job
+        resolveQueue[#resolveQueue + 1] = job
       end
     end
   end
-  if #missing > 0 then
-    EnqueueCatIds(missing)
+end
+
+local function ScheduleResolveFrame()
+  if resolveScheduled then return end
+  if #resolveQueue == 0 then return end
+  resolveScheduled = true
+  local gen = resolveGen
+  local epoch = resolveEpoch
+  C_Timer.After(RESOLVE_FRAME_DELAY, function()
+    resolveScheduled = false
+    if not ProfRecipes.enabled or gen ~= resolveGen then return end
+    if epoch ~= nil and epoch ~= ResolveEpoch() then return end
+    ProfRecipes.ProcessResolveFrame()
+  end)
+end
+
+function ProfRecipes.ResolveQueueLength()
+  return #resolveQueue
+end
+
+function ProfRecipes.AbortResolveQueue()
+  resolveGen = resolveGen + 1
+  resolveScheduled = false
+  resolvePeerHint = nil
+  resolveEpoch = nil
+  for i = #resolveQueue, 1, -1 do resolveQueue[i] = nil end
+  for id in pairs(resolveSet) do resolveSet[id] = nil end
+end
+
+-- Process up to RESOLVE_PER_FRAME unfinished recipe ids. Cache hits are free.
+-- Returns how many API resolves ran.
+function ProfRecipes.ProcessResolveFrame()
+  if resolveEpoch == nil then resolveEpoch = ResolveEpoch() end
+  if resolveEpoch ~= ResolveEpoch() then
+    ProfRecipes.AbortResolveQueue()
+    return 0
+  end
+  local api = TS()
+  local budgeted = api and type(api.GetRecipeInfo) == "function"
+  local budget = RESOLVE_PER_FRAME
+  local worked = 0
+  local missingMeta, missingCat = {}, {}
+  local metaChanged, catChanged = false, false
+  while #resolveQueue > 0 and (not budgeted or budget > 0) do
+    local job = table.remove(resolveQueue, 1)
+    resolveSet[job.id] = nil
+    local id = job.id
+    if job.meta then
+      local meta = ProfRecipes.GetMeta(id)
+      if not (meta and ProfRecipes.IsMetaComplete(meta)) then
+        ProfRecipes.EnsureMetaResolved(id)
+        if budgeted then budget = budget - 1 end
+        worked = worked + 1
+        meta = ProfRecipes.GetMeta(id)
+        if meta and ProfRecipes.IsMetaComplete(meta) then
+          metaChanged = true
+          DequeueMetaId(id)
+        elseif not metaGiveUp[id] then
+          missingMeta[#missingMeta + 1] = id
+        end
+      end
+    end
+    if job.cat and (not budgeted or budget > 0) then
+      if not CategoryCached(id) then
+        local ok = ProfRecipes.EnsureCategoryResolved(id)
+        if budgeted then budget = budget - 1 end
+        worked = worked + 1
+        if ok then
+          catChanged = true
+          DequeueCatId(id)
+          pendingCatReq[id] = nil
+        elseif not catGiveUp[id] then
+          missingCat[#missingCat + 1] = id
+        end
+      end
+    elseif job.cat and not CategoryCached(id) then
+      -- Budget spent on meta this frame; keep the category job.
+      EnqueueResolve({ id }, nil, false, true)
+    end
+  end
+  if #missingMeta > 0 then
+    ProfRecipes._RequestMetaFromPeers(missingMeta, resolvePeerHint)
+  end
+  if #missingCat > 0 then
+    EnqueueCatIds(missingCat)
     ProfRecipes._DrainCategoryQueue()
   end
-  return n, missing
+  if metaChanged then
+    GR:SendMessage("PROF_RECIPE_META_CHANGED")
+  end
+  if catChanged then
+    GR:SendMessage("PROF_RECIPE_CATEGORY_CHANGED")
+  end
+  if #resolveQueue > 0 then
+    ScheduleResolveFrame()
+  else
+    resolvePeerHint = nil
+  end
+  return worked
+end
+
+function ProfRecipes.QueueCatalogResolve(ids, owner)
+  EnqueueResolve(ids, owner, true, true)
+  ProfRecipes.ProcessResolveFrame()
+end
+
+function ProfRecipes.EnsureCategoriesForIds(ids)
+  EnqueueResolve(ids, nil, false, true)
+  ProfRecipes.ProcessResolveFrame()
+  return 0, {}
 end
 
 function ProfRecipes.RetryCategoriesForIds(ids)
@@ -4371,25 +4500,9 @@ function ProfRecipes._RequestMetaFromPeers(ids, peerHint)
 end
 
 function ProfRecipes.EnsureMetaForIds(ids, peerHint)
-  if type(ids) ~= "table" then return 0 end
-  local n = 0
-  local missing = {}
-  for i = 1, #ids do
-    local id = tonumber(ids[i])
-    if id then
-      local _, ok = ProfRecipes.EnsureMetaResolved(id)
-      if ok then
-        n = n + 1
-        DequeueMetaId(id)
-      elseif not metaGiveUp[id] then
-        missing[#missing + 1] = id
-      end
-    end
-  end
-  if #missing > 0 then
-    ProfRecipes._RequestMetaFromPeers(missing, peerHint)
-  end
-  return n, missing
+  EnqueueResolve(ids, peerHint, true, false)
+  ProfRecipes.ProcessResolveFrame()
+  return 0, {}
 end
 
 function BuildMetaEntries(ids)

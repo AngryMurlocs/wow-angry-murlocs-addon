@@ -663,8 +663,11 @@ end
 
 function Professions:GetAll()
   if not GR.db then return {} end
-  Professions:MigrateActiveScopeKeys()
-  return Cache()
+  local scope = U.GetScopeDB and U.GetScopeDB()
+  if scope and scope.prof and scope.prof.keysCanon ~= 1 then
+    Professions.MigrateScopeProfessionKeys(scope)
+  end
+  return scope and scope.prof and scope.prof.cache or {}
 end
 
 local function ProfListScore(list)

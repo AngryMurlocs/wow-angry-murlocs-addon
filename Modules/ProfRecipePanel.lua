@@ -1786,7 +1786,7 @@ function UI:AttachRecipePanel(parent)
   end
 
   -- Clear fetch pending immediately; visible catalog paint uses UI.ScheduleProfViewRefresh.
-  GR:BindMessage(UI, "PROF_RECIPES_CHANGED", function(_, sender, profKey)
+  local function ClearFetchIfMatch(sender, profKey)
     if not state.open then return end
     if state.fetchPending
         and (not profKey or profKey == state.profKey)
@@ -1795,6 +1795,12 @@ function UI:AttachRecipePanel(parent)
     elseif state.fetchPending and not sender and not profKey then
       ClearFetchPending()
     end
+  end
+  GR:BindMessage(UI, "PROF_RECIPES_CHANGED", function(_, sender, profKey)
+    ClearFetchIfMatch(sender, profKey)
+  end)
+  GR:BindMessage(UI, "PROF_RECIPES_ACK", function(_, sender, profKey)
+    ClearFetchIfMatch(sender, profKey)
   end)
   GR:BindMessage(UI, "PROF_RECIPE_REFRESH_DONE", function(_, profKey, ok, why)
     if not state.open then return end
@@ -1944,4 +1950,15 @@ function UI._TestBuildMemberCatalogRows(playerName, profKey, filter, expandedMap
   state.profKey = prev.profKey
   state.filter = prev.filter
   return flat, recipeCount, categoryCount, #listRows
+end
+
+function UI:_RecipeFetchPendingForTest()
+  return state.fetchPending
+end
+
+function UI:_ArmRecipeFetchForTest(playerName, profKey)
+  state.open = true
+  state.player = playerName
+  state.profKey = profKey
+  state.fetchPending = "request"
 end

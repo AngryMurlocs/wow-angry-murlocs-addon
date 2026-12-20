@@ -1,5 +1,9 @@
 # AngryMurlocs Changelog
 
+## Unreleased
+
+- Guild lists and the overview stay responsive when positions, sync status, or workshop jobs arrive
+
 ## 1.0.3
 
 - Wanted and workshop no longer error when the guild roster updates

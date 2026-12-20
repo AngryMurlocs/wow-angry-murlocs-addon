@@ -74,9 +74,18 @@ local ENV_TO_KIND = {
   ["5"] = "ENV_FIRE",
 }
 
--- Per-surface dedupe: key = normalize(victim)|eventId
+-- Per-surface dedupe: key = normalize(victim)|eventId. Values are claim times.
 local seenToast = {}
 local seenFeed = {}
+local SEEN_TTL = 3600
+
+local function PruneSeen(bag, now)
+  for key, at in pairs(bag) do
+    if type(at) ~= "number" or (now - at) > SEEN_TTL then
+      bag[key] = nil
+    end
+  end
+end
 local eventIdSerial = 0
 local pendingEventId -- reused across resolve retries for one death
 
@@ -314,16 +323,20 @@ end
 function Death.TryClaimToast(victim, eventId)
   local key = Death.DedupeKey(victim, eventId)
   if not key then return true end -- no id: allow (legacy heuristic elsewhere)
+  local now = U.Now and U.Now() or 0
+  PruneSeen(seenToast, now)
   if seenToast[key] then return false end
-  seenToast[key] = true
+  seenToast[key] = now
   return true
 end
 
 function Death.TryClaimFeed(victim, eventId)
   local key = Death.DedupeKey(victim, eventId)
   if not key then return true end
+  local now = U.Now and U.Now() or 0
+  PruneSeen(seenFeed, now)
   if seenFeed[key] then return false end
-  seenFeed[key] = true
+  seenFeed[key] = now
   return true
 end
 

@@ -234,3 +234,8 @@ function MinimapButton:OnDisable()
   self._combatFrame = nil
   if GR.UnbindMessages then GR:UnbindMessages(self) end
 end
+
+function MinimapButton:_UnreadTextForTest()
+  if not minimapBtn or not minimapBtn.unreadFS then return "" end
+  return minimapBtn.unreadFS:GetText() or ""
+end

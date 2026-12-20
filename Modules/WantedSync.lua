@@ -24,7 +24,8 @@ local responderTicker
 local sync = { state = "idle" }
 local answering = {} -- "requester|reqId" -> true while our response is queued
 -- Entry headers (legacy 0 + sight) that arrived before any origin created the foe.
-local pendingHeaders = {} -- "reqId|killer" -> hdr table
+local pendingHeaders = {} -- "reqId|killer" -> { hdr = hdr, at = now }
+local PENDING_HEADER_TTL = 30
 
 -- Completeness accounting. One bucket per responder for the CURRENT request only
 -- (sync.recv, rebuilt on every page / retry). A bucket holds each validated logical
@@ -72,6 +73,23 @@ end
 
 local function ClearPendingHeaders()
   for k in pairs(pendingHeaders) do pendingHeaders[k] = nil end
+end
+
+local function PrunePendingHeaders(now)
+  now = tonumber(now) or 0
+  for k, row in pairs(pendingHeaders) do
+    local at = type(row) == "table" and tonumber(row.at) or 0
+    if (now - at) > PENDING_HEADER_TTL then
+      pendingHeaders[k] = nil
+    end
+  end
+end
+
+local function PendingHeader(key)
+  local row = pendingHeaders[key]
+  if type(row) ~= "table" then return nil end
+  if row.hdr then return row.hdr end
+  return row
 end
 
 local function SetSyncState(state, extra)
@@ -300,7 +318,8 @@ local function OnRecord(sender, data)
       Wanted:ScheduleRefresh()
     elseif not Wanted:State().wanted[killer] then
       -- Legacy 0 header before any origin: keep sight until MergeOrigin creates the entry.
-      pendingHeaders[HeaderKey(data.reqId, killer)] = hdr
+      PrunePendingHeaders(now)
+      pendingHeaders[HeaderKey(data.reqId, killer)] = { hdr = hdr, at = now }
     end
     -- Header applied (or parked): it counts as exactly one record, never as an origin.
     Account()
@@ -314,7 +333,8 @@ local function OnRecord(sender, data)
   })
   if r.ok then
     local pk = HeaderKey(data.reqId, killer)
-    local pending = pendingHeaders[pk] or pendingHeaders[HeaderKey(data.reqId, data.killer)]
+    PrunePendingHeaders(now)
+    local pending = PendingHeader(pk) or PendingHeader(HeaderKey(data.reqId, data.killer))
     if pending then
       pendingHeaders[pk] = nil
       pendingHeaders[HeaderKey(data.reqId, data.killer)] = nil
@@ -521,6 +541,7 @@ function Wanted:_EnableSync()
     sync = { state = "idle" }
     responder = P.NewResponder()
     wipe(answering)
+    ClearPendingHeaders()
     if Wanted.Refresh then Wanted:Refresh() end
   end)
 end
@@ -531,4 +552,11 @@ function Wanted:_DisableSync()
     responderTicker = nil
   end
   sync.timerToken = nil
+  ClearPendingHeaders()
+end
+
+function Wanted:_PendingHeaderCountForTest()
+  local n = 0
+  for _ in pairs(pendingHeaders) do n = n + 1 end
+  return n
 end
