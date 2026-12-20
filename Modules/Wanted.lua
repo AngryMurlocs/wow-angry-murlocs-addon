@@ -166,16 +166,22 @@ local refreshPending = false
 local guildMembers = {}
 
 function Wanted:RefreshGuildMembers()
-  if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then return end
+  local roster = GR.GuildRoster
   local fresh = {}
-  local n = tonumber((GetNumGuildMembers())) or 0
-  for i = 1, n do
-    local name = GetGuildRosterInfo(i)
-    local key = type(name) == "string" and U.CharKey(name)
-    if key then fresh[key] = true end
+  if roster and roster.Refresh then
+    local snap = roster.Refresh()
+    if not snap or not snap.ready then return end
+    for key in pairs(snap.byKey or {}) do fresh[key] = true end
+  else
+    if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then return end
+    local n = tonumber((GetNumGuildMembers())) or 0
+    for i = 1, n do
+      local name = GetGuildRosterInfo(i)
+      local key = type(name) == "string" and U.CharKey(name)
+      if key then fresh[key] = true end
+    end
+    if n == 0 then return end
   end
-  -- An empty answer while the roster is still loading must not forget members.
-  if n == 0 then return end
   local same = true
   for key in pairs(fresh) do
     if not guildMembers[key] then same = false break end
@@ -436,6 +442,7 @@ function Wanted:OnEnable()
   GR:BindMessage(self, "GUILD_UPDATE", function()
     Wanted:ClearSightPins()
     guildMembers = {}
+    if GR.GuildRoster and GR.GuildRoster.Reset then GR.GuildRoster.Reset() end
     Wanted:RefreshGuildMembers()
   end)
   U.SafeRegisterEvent(targetFrame, "GUILD_ROSTER_UPDATE")

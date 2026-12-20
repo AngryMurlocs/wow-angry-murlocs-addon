@@ -1,0 +1,101 @@
+-- Shared guild roster snapshot. One API walk per update; modules read this.
+local GR = AngryMurlocs
+local U = GR.Util
+local R = {}
+GR.GuildRoster = R
+
+local snap = { guild = false, n = 0, members = {}, byKey = {}, ready = false }
+local lastChanged = false
+R._apiCalls = 0
+
+local function GuildName()
+  if type(IsInGuild) == "function" and not IsInGuild() then return nil end
+  if type(GetGuildInfo) == "function" then
+    local name = GetGuildInfo()
+    if type(name) == "string" and name ~= "" then return name end
+  end
+  return nil
+end
+
+function R.Reset()
+  snap = { guild = false, n = 0, members = {}, byKey = {}, ready = false }
+  lastChanged = true
+end
+
+function R.Snapshot()
+  return snap
+end
+
+function R.Members()
+  return snap.members
+end
+
+function R.IsMember(name)
+  local key = type(name) == "string" and name ~= "" and U.CharKey and U.CharKey(name)
+  return key and snap.byKey[key] ~= nil or false
+end
+
+function R.Refresh()
+  local guild = GuildName()
+  if not guild then
+    local had = snap.ready or snap.n > 0 or snap.guild
+    R.Reset()
+    return snap, had and true or false
+  end
+  if snap.guild and snap.guild ~= guild then
+    R.Reset()
+  end
+  if type(GetNumGuildMembers) ~= "function" or type(GetGuildRosterInfo) ~= "function" then
+    return snap, false
+  end
+  R._apiCalls = (R._apiCalls or 0) + 1
+  -- Forever may return a second value; only the member count is used.
+  local n = tonumber((GetNumGuildMembers())) or 0
+  if n == 0 and snap.ready and snap.guild == guild and snap.n > 0 then
+    lastChanged = false
+    return snap, false
+  end
+  local members, byKey = {}, {}
+  for i = 1, n do
+    local name, _, rankIndex = GetGuildRosterInfo(i)
+    if type(name) == "string" and name ~= "" then
+      local row = {
+        name = name,
+        rankIndex = tonumber(rankIndex) or 99,
+        officerCapable = false,
+      }
+      members[#members + 1] = row
+      local key = U.CharKey and U.CharKey(name)
+      if key then byKey[key] = row end
+    end
+  end
+  local changed = (not snap.ready and #members > 0) or snap.n ~= #members or snap.guild ~= guild
+  if not changed then
+    for key, row in pairs(byKey) do
+      local old = snap.byKey[key]
+      if not old or old.rankIndex ~= row.rankIndex then
+        changed = true
+        break
+      end
+    end
+  end
+  if not changed then
+    for key in pairs(snap.byKey) do
+      if not byKey[key] then
+        changed = true
+        break
+      end
+    end
+  end
+  snap = {
+    guild = guild,
+    n = #members,
+    members = members,
+    byKey = byKey,
+    ready = n > 0,
+  }
+  lastChanged = changed
+  return snap, changed
+end
+
+return R

@@ -806,6 +806,7 @@ end
 -- Fold alias keys (Name vs Name-Realm, Forever wire forms) into one owner each.
 function Professions:PruneCharacterDuplicates()
   if not GR.db then return end
+  Professions._pruneCount = (Professions._pruneCount or 0) + 1
   Professions:MigrateActiveScopeKeys()
   local cache = Cache()
   local me = U.NormalizeName(U.PlayerName())
@@ -929,6 +930,29 @@ function Professions:PruneSelfDuplicates()
   return Professions:PruneCharacterDuplicates()
 end
 
+local pruneQueued = false
+Professions._pruneCount = 0
+
+local function SameProfList(a, b)
+  if a == b then return true end
+  if type(a) ~= "table" or type(b) ~= "table" or #a ~= #b then return false end
+  for i = 1, #a do
+    local x, y = a[i], b[i]
+    if type(x) ~= "table" or type(y) ~= "table" then return false end
+    if x.key ~= y.key or tonumber(x.skill) ~= tonumber(y.skill) then return false end
+  end
+  return true
+end
+
+local function SchedulePrune()
+  if pruneQueued then return end
+  pruneQueued = true
+  C_Timer.After(0.2, function()
+    pruneQueued = false
+    if Professions.enabled then Professions:PruneCharacterDuplicates() end
+  end)
+end
+
 local lastProfReqSend = 0
 local lastProfReqReply = 0
 local lastSentEncoded
@@ -941,12 +965,23 @@ function Professions:Broadcast(force)
   if not IsInGuild() then return end
   Professions:MigrateCache()
   Professions:MigrateActiveScopeKeys()
-  Professions:PruneCharacterDuplicates()
   local list = CollectLocal()
   local classFile = U.PlayerClassFile()
   local encoded = Encode(list, classFile)
   local me = U.NormalizeName(U.PlayerName())
   local prevSelf = Cache()[me]
+  local unchanged = prevSelf and prevSelf.raw == encoded and prevSelf.classFile == classFile
+    and SameProfList(prevSelf.list, list)
+  if unchanged then
+    prevSelf.time = U.WallTime()
+    if not force and encoded == lastSentEncoded then return end
+    if Comm:Send("PROF|" .. encoded, "data", "prof") then
+      lastSentEncoded = encoded
+    end
+    return
+  end
+  Professions:PruneCharacterDuplicates()
+  prevSelf = Cache()[me]
   local recipes = prevSelf and prevSelf.recipes
   local recipesMod = GR:GetModule("ProfRecipes")
   if recipesMod and recipesMod.PruneRecipesToProfessionList then
@@ -956,6 +991,7 @@ function Professions:Broadcast(force)
     list = list,
     classFile = classFile,
     time = U.WallTime(),
+    raw = encoded,
     recipes = recipes,
     wireAlias = prevSelf and prevSelf.wireAlias,
   }
@@ -1016,7 +1052,6 @@ function Professions:OnEnable()
 
   GR:BindMessage(self, "PROF_UPDATE", function(_, sender, rest)
     if U.IsSelfName(sender) then
-      Professions:PruneCharacterDuplicates()
       return
     end
     Professions:MigrateActiveScopeKeys()
@@ -1026,6 +1061,11 @@ function Professions:OnEnable()
     local cache = Cache()
     local owner = Professions:ResolveCacheOwner(sender) or sender
     local prev = cache[owner]
+    if prev and prev.raw == raw and (not classFile or prev.classFile == classFile)
+      and SameProfList(prev.list, list) then
+      prev.time = U.WallTime()
+      return
+    end
     if #list == 0 then
       if raw ~= "" then
         GR.db.prof._decodeMiss = (GR.db.prof._decodeMiss or 0) + 1
@@ -1035,7 +1075,7 @@ function Professions:OnEnable()
         prev.time = U.WallTime()
         if classFile then prev.classFile = classFile end
         RememberWireAliasesFromRaw(prev, raw)
-        Professions:PruneCharacterDuplicates()
+        SchedulePrune()
         GR:SendMessage("PROF_CACHE_CHANGED", owner)
         return
       end
@@ -1064,7 +1104,7 @@ function Professions:OnEnable()
       MergeProfEntryInto(entry, cache[sender], owner)
       cache[sender] = nil
     end
-    Professions:PruneCharacterDuplicates()
+    SchedulePrune()
     GR:SendMessage("PROF_CACHE_CHANGED", owner)
   end)
 

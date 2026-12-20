@@ -13,6 +13,7 @@ local FILES = {
   "Localization/enUS.lua",
   "Localization/nerglish/enUS.lua",
   "Core/Util.lua",
+  "Core/GuildRoster.lua",
   "Core/Nerglish.lua",
   "Core/Theme.lua",
   "Core/Protocol.lua",

@@ -360,6 +360,7 @@ local function ScheduleProfViewRefresh()
   C_Timer.After(0.05, function()
     UI._profRefreshPending = false
     if not UI:IsTabShown("prof") then return end
+    UI._profRebuilds = (UI._profRebuilds or 0) + 1
     if UI.IsRecipeCatalogOpen and UI:IsRecipeCatalogOpen() then
       UI:RefreshRecipeCatalog()
       return
@@ -1670,6 +1671,19 @@ local function IsProfOnline(name, me)
   if name == me or U.IsSelfName(name) then return true end
   local age = GR.Comm and GR.Comm.PeerAge and GR.Comm:PeerAge(name)
   return age ~= nil and age <= PROF_ONLINE_SEC
+end
+
+local profOnlineSeen = {}
+UI._profRebuilds = 0
+
+local function ProfOnlineChanged(name)
+  if type(name) ~= "string" or name == "" then return false end
+  local me = U.NormalizeName and U.NormalizeName(U.PlayerName and U.PlayerName() or "") or ""
+  local nowOn = IsProfOnline(name, me)
+  local prev = profOnlineSeen[name]
+  profOnlineSeen[name] = nowOn
+  if prev == nil then return nowOn end
+  return prev ~= nowOn
 end
 
 local function ProfKeyLabel()
@@ -3778,9 +3792,12 @@ function UI:OnEnable()
     UI:UpdateRecipeDataRefreshStatus(status, members, catalogs)
   end)
 
-  GR:BindMessage(self, "POS_CACHE_CHANGED", function()
+  GR:BindMessage(self, "POS_CACHE_CHANGED", function(_, sender)
     if UI:IsTabShown("general") then
       ScheduleGeneralPosRefresh()
+    end
+    if sender and ProfOnlineChanged(sender) and UI:IsTabShown("prof") then
+      ScheduleProfViewRefresh()
     end
   end)
   GR:BindMessage(self, "POS_REMOVED", function()
