@@ -20,7 +20,8 @@ P.MAX_INT = 2147483647
 P.MAX_COUNT = 10000
 
 P.RESPONDER_MAX_PENDING = 3
-P.REQUEST_DEDUP_SEC = 60
+-- Shorter than the empty-sync retry so a missed data reply can be asked again.
+P.REQUEST_DEDUP_SEC = 15
 
 local function Clean(s, maxLen)
   s = tostring(s or ""):gsub("|", ""):gsub("[%c]", "")
@@ -276,7 +277,10 @@ function P.Forget(st, p)
   if p and p.rkey then st.recent[p.rkey] = nil end
 end
 
-function P.OnHeaderSeen(st, requester, reqId)
+-- count == 0 is an empty answer and must not cancel a planned data reply.
+-- A missing count keeps the old call shape used by unit tests (treat as data).
+function P.OnHeaderSeen(st, requester, reqId, count)
+  if count ~= nil and (tonumber(count) or 0) <= 0 then return false end
   local pk = string.lower(requester) .. "|" .. reqId
   if st.pending[pk] then
     st.pending[pk] = nil

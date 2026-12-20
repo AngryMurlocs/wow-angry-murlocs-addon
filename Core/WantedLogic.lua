@@ -573,18 +573,59 @@ function WantedLogic.UnhideAll(state)
   return n
 end
 
+local function SyncOrigins(entry, skipOrigin)
+  local origins = {}
+  for vk, o in pairs(entry and entry.origins or {}) do
+    if not (skipOrigin and skipOrigin(vk, o)) then
+      origins[#origins + 1] = o
+    end
+  end
+  return origins
+end
+
+-- Header only when a sendable origin remains, or the entry has public
+-- sight / legacy. Private own deaths alone do not make a filled reply.
+function WantedLogic.SyncEntrySendable(entry, skipOrigin)
+  if type(entry) ~= "table" then return false, {} end
+  local origins = SyncOrigins(entry, skipOrigin)
+  if #origins > 0 then return true, origins end
+  if (tonumber(entry.legacy) or 0) > 0 then return true, origins end
+  if (tonumber(entry.lastSeenTime) or 0) > 0 then return true, origins end
+  return false, origins
+end
+
+local function AfterCursor(entry, key, cursorT, cursorKey)
+  local c = entry.changedAt or 0
+  return c > cursorT or (c == cursorT and key > cursorKey), c
+end
+
+--- Precheck without sorting: true when SyncPage would emit at least one record.
+function WantedLogic.SyncHasData(state, cursorT, cursorKey, opts)
+  opts = opts or {}
+  cursorT = tonumber(cursorT) or 0
+  cursorKey = cursorKey or ""
+  for key, e in pairs(state and state.wanted or {}) do
+    local after = AfterCursor(e, key, cursorT, cursorKey)
+    if after and WantedLogic.SyncEntrySendable(e, opts.skipOrigin) then
+      return true
+    end
+  end
+  return false
+end
+
 --- One sync page: entries ordered by (changedAt, key) after the cursor.
 --- Whole entries only; records = 1 header + origins. opts.skipOrigin(vk, o) filters.
 --- Returns page, more, nextT, nextKey, records.
 function WantedLogic.SyncPage(state, cursorT, cursorKey, maxRecords, opts)
   opts = opts or {}
+  WantedLogic._syncPageCalls = (WantedLogic._syncPageCalls or 0) + 1
   cursorT = tonumber(cursorT) or 0
   cursorKey = cursorKey or ""
   maxRecords = math.max(1, tonumber(maxRecords) or 120)
   local list = {}
   for key, e in pairs(state and state.wanted or {}) do
-    local c = e.changedAt or 0
-    if c > cursorT or (c == cursorT and key > cursorKey) then
+    local after, c = AfterCursor(e, key, cursorT, cursorKey)
+    if after then
       list[#list + 1] = { key = key, entry = e, changedAt = c }
     end
   end
@@ -596,21 +637,20 @@ function WantedLogic.SyncPage(state, cursorT, cursorKey, maxRecords, opts)
   local nextT, nextKey = cursorT, cursorKey
   for i = 1, #list do
     local item = list[i]
-    local origins = {}
-    for vk, o in pairs(item.entry.origins or {}) do
-      if not (opts.skipOrigin and opts.skipOrigin(vk, o)) then
-        origins[#origins + 1] = o
+    local sendable, origins = WantedLogic.SyncEntrySendable(item.entry, opts.skipOrigin)
+    if not sendable then
+      nextT, nextKey = item.changedAt, item.key
+    else
+      table.sort(origins, function(a, b) return (a.t or 0) < (b.t or 0) end)
+      local need = 1 + #origins
+      if records + need > maxRecords and #page > 0 then
+        more = true
+        break
       end
+      page[#page + 1] = { key = item.key, entry = item.entry, origins = origins }
+      records = records + need
+      nextT, nextKey = item.changedAt, item.key
     end
-    table.sort(origins, function(a, b) return (a.t or 0) < (b.t or 0) end)
-    local need = 1 + #origins
-    if records + need > maxRecords and #page > 0 then
-      more = true
-      break
-    end
-    page[#page + 1] = { key = item.key, entry = item.entry, origins = origins }
-    records = records + need
-    nextT, nextKey = item.changedAt, item.key
   end
   return page, more, nextT, nextKey, records
 end
