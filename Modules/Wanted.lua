@@ -176,8 +176,19 @@ function Wanted:RefreshGuildMembers()
   end
   -- An empty answer while the roster is still loading must not forget members.
   if n == 0 then return end
+  local same = true
+  for key in pairs(fresh) do
+    if not guildMembers[key] then same = false break end
+  end
+  if same then
+    for key in pairs(guildMembers) do
+      if not fresh[key] then same = false break end
+    end
+  end
   guildMembers = fresh
-  self:ScheduleRefresh()
+  if not same then
+    self:ScheduleRefresh()
+  end
 end
 
 function Wanted:IsGuildMember(name)
