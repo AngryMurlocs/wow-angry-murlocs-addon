@@ -216,6 +216,7 @@ L["DEATH_TOAST_PLAYER"] = "|cffffffff%s|r\nSpieler: |cffffffff%s|r [|cffffff00%s
 L["DEATH_TOAST_MOB"] = "|cffffffff%s|r\nMob: |cffffffff%s|r [|cffffff00%s|r]\n|cffc9a86a%s|r"
 L["DEATH_TOAST_ENV"] = "|cffffffff%s|r\n|cffffff00%s|r\n|cffc9a86a%s|r"
 L["DEATH_TOAST_UNKNOWN"] = "|cffffffff%s|r\nUrsache unbekannt\n|cffc9a86a%s|r"
+L["DEATH_TOAST_SOURCE"] = "|cffffffff%s|r\n|cffffffff%s|r [|cffffff00%s|r]\n|cffc9a86a%s|r"
 L["DEATH_CAUSE_ENV"] = "Höhere Gewalt"
 L["DEATH_MELEE"] = "Nahkampf"
 L["DEATH_RANGED"] = "Fernkampf"
