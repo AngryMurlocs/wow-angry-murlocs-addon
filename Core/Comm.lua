@@ -719,10 +719,12 @@ local function DispatchParsed(tag, rest, sender)
     GR:SendMessage("PROF_RECIPE_CATEGORY_UPDATE", sender, entries)
   elseif tag == "DEATH" then
     -- DEATH|killer|isPlayer|zone|mapId|cause|spell|eventId|spellKind|spellId|faction|pet
+    -- [|displayKind|displayName]
     -- parts[6] spell = legacy sender-locale prose for old clients; new peers prefer
     -- eventId/spellKind/spellId when usable (see Modules/Death.lua ResolveAttackLine).
     -- faction is A or H when the killer's side is known. pet is the pet name when
     -- the killer field is that pet's owner. Older clients ignore both.
+    -- displayKind marks a confirmed toast overlay: mob / source / spell.
     local parts = U.SplitKeepEmpty(rest, "|")
     local cause = parts[5]
     if cause ~= "player" and cause ~= "mob" and cause ~= "env" and cause ~= "unknown" then
@@ -739,6 +741,12 @@ local function DispatchParsed(tag, rest, sender)
     if faction ~= "A" and faction ~= "H" then faction = nil end
     local pet = deathField(parts[11] or "", 64)
     if pet == "" then pet = nil end
+    local displayKind = deathField(parts[12] or "", 16)
+    if displayKind ~= "mob" and displayKind ~= "source" and displayKind ~= "spell" then
+      displayKind = nil
+    end
+    local displayName = deathField(parts[13] or "", 64)
+    if displayName == "" then displayName = nil end
     GR:SendMessage("DEATH_UPDATE", sender, {
       killer = deathField(parts[1] or "?", 64),
       isPlayer = cause == "player",
@@ -751,6 +759,8 @@ local function DispatchParsed(tag, rest, sender)
       spellId = tonumber(parts[9]),
       faction = faction,
       pet = pet,
+      displayKind = displayKind,
+      displayName = displayName,
       time = U.Now(),
     })
   elseif tag == "WANTED" or tag == "SYNCREQ" then

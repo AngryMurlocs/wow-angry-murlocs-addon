@@ -58,6 +58,52 @@ local function Hit(name, guid, stamp, overkill)
   return { event = "SPELL_DAMAGE", sourceName = name, sourceGUID = guid,
     spellName = "Fireball", timestamp = stamp, overkill = overkill, amount = 100 }
 end
+local function StripToast(s)
+  return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+end
+local function ToastMiddle(body)
+  local plain = StripToast(body)
+  local n = 0
+  for line in (plain .. "\n"):gmatch("(.-)\n") do
+    n = n + 1
+    if n == 2 then return line end
+  end
+  return plain
+end
+local function ToastBody(death, item)
+  item = item or {}
+  if death.FormatToastBody then return death.FormatToastBody(item) end
+  local attack = death.ResolveAttackLine(item.cause, item.spellKind, item.spellId, item.spell)
+  return death.FormatDeathLine(item.victim, item.cause, item.killer, attack, item.zone, item.faction, item.pet)
+end
+local function RaidHit(name, guid, stamp, spellId)
+  local hit = Hit(name, guid, stamp, 0)
+  hit.spellId = spellId or 133
+  return hit
+end
+local function RaidPair()
+  local sim, a, b, d = Pair()
+  World(a, { dead = true, instance = "raid" })
+  World(b, { instance = "raid" })
+  a.env.C_Spell = { GetSpellInfo = function(id) if id == 133 then return { name = "Fireball" } end end }
+  b.env.C_Spell = { GetSpellInfo = function(id) if id == 133 then return { name = "Fireball" } end end }
+  return sim, a, b, d
+end
+local function RecapTimes(c, sim, factory)
+  local times = {}
+  c.env.C_DeathRecap = { GetRecapEvents = function()
+    times[#times + 1] = sim.clock
+    return factory()
+  end }
+  return times
+end
+local function TimesMatch(got, want)
+  if #got ~= #want then return false end
+  for i = 1, #want do
+    if math.abs((got[i] or -1) - want[i]) > 0.001 then return false end
+  end
+  return true
+end
 
 do
   local sim, a, b, d = Pair()
@@ -781,7 +827,9 @@ do
   Event(d, "PLAYER_DEAD")
   sim:Run(0.2)
   Event(d, "PLAYER_DEAD")
-  sim:Run(0.85)
+  sim:Run(1.25)
+  check("SHORT duplicate stays unpublished before extra empty read", #a.deaths == 0)
+  sim:Run(0.15)
   check("SHORT duplicate does not restart deadline", #a.deaths == 1)
   sim:Run(2)
   check("SHORT duplicate ends as single unknown", #a.deaths == 1 and #b.deaths == 1
@@ -1178,6 +1226,242 @@ do
   d:BroadcastLocalDeath()
   sim:Run(3)
   check("non-member killer still records Wanted", Sim.Entries(a) == 1)
+end
+
+-- Raid toast: readable recap cause, two guild clients.
+do
+  local sim, a, b, d = RaidPair()
+  Recap(a, { RaidHit("Raidboss", "Creature-0-1-0-0-1-0", sim:Wall()) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(2)
+  local item = b.toasts[1]
+  local mid = item and ToastMiddle(ToastBody(b.GR:GetModule("Death"), item))
+  check("raid case 1 middle line", mid == "Mob: Raidboss [Fireball]", mid)
+  check("raid case 1 one death one toast", sim:Count("DEATH") == 1 and #b.toasts == 1 and #a.toasts == 0)
+  check("raid case 1 no Wanted", Sim.Entries(a) == 0 and Sim.Entries(b) == 0 and sim:Count("WK") == 0)
+end
+do
+  local sim, a, b, d = RaidPair()
+  Recap(a, { RaidHit("Raidboss", nil, sim:Wall()) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(2)
+  local item = b.toasts[1]
+  local mid = item and ToastMiddle(ToastBody(b.GR:GetModule("Death"), item))
+  check("raid case 2 middle line", mid == "Raidboss [Fireball]", mid)
+  check("raid case 2 stays unknown scoring", a.deaths[1] and a.deaths[1].data.cause == "unknown"
+    and a.deaths[1].data.killer == "?")
+  check("raid case 2 one death one toast", sim:Count("DEATH") == 1 and #b.toasts == 1 and #a.toasts == 0)
+  check("raid case 2 no Wanted", Sim.Entries(a) == 0 and Sim.Entries(b) == 0 and sim:Count("WK") == 0)
+end
+do
+  local sim, a, b, d = RaidPair()
+  local hit = RaidHit(nil, nil, sim:Wall(), 133)
+  hit.spellName = nil
+  Recap(a, { hit })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(2)
+  local item = b.toasts[1]
+  local mid = item and ToastMiddle(ToastBody(b.GR:GetModule("Death"), item))
+  check("raid case 3 spell id middle line", mid == "Fireball", mid)
+  check("raid case 3 one death one toast", sim:Count("DEATH") == 1 and #b.toasts == 1 and #a.toasts == 0)
+  check("raid case 3 no Wanted", Sim.Entries(a) == 0 and sim:Count("WK") == 0)
+end
+do
+  local sim, a, b, d = RaidPair()
+  local hit = RaidHit(nil, nil, sim:Wall())
+  hit.spellId = nil
+  hit.spellName = "Fireball"
+  Recap(a, { hit })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(2)
+  local item = b.toasts[1]
+  local mid = item and ToastMiddle(ToastBody(b.GR:GetModule("Death"), item))
+  check("raid case 3 spell name middle line", mid == "Fireball", mid)
+end
+do
+  local sim, a, b, d = RaidPair()
+  local readyAt = 0.9
+  local deathWall = sim:Wall()
+  a.env.C_DeathRecap = { GetRecapEvents = function()
+    if sim.clock + 1e-9 >= readyAt then
+      return { RaidHit("Raidboss", "Creature-0-1-0-0-1-0", deathWall) }
+    end
+    return {}
+  end }
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.85)
+  check("raid case 4 unpublished before 1.0s", #a.deaths == 0 and #b.toasts == 0)
+  sim:Run(0.3)
+  local item = b.toasts[1]
+  local mid = item and ToastMiddle(ToastBody(b.GR:GetModule("Death"), item))
+  check("raid case 4 middle line", mid == "Mob: Raidboss [Fireball]", mid)
+  check("raid case 4 one death one toast", sim:Count("DEATH") == 1 and #b.toasts == 1 and #a.toasts == 0)
+end
+do
+  local sim, a, b, d = RaidPair()
+  local readyAt = 1.2
+  local deathWall = sim:Wall()
+  a.env.C_DeathRecap = { GetRecapEvents = function()
+    if sim.clock + 1e-9 >= readyAt then
+      return { RaidHit("Raidboss", "Creature-0-1-0-0-1-0", deathWall) }
+    end
+    return {}
+  end }
+  Event(d, "PLAYER_DEAD")
+  sim:Run(1.45)
+  check("raid case 5 unpublished before extra read", #a.deaths == 0 and #b.toasts == 0)
+  sim:Run(0.2)
+  local item = b.toasts[1]
+  local mid = item and ToastMiddle(ToastBody(b.GR:GetModule("Death"), item))
+  check("raid case 5 middle line", mid == "Mob: Raidboss [Fireball]", mid)
+  check("raid case 5 one death one toast", sim:Count("DEATH") == 1 and #b.toasts == 1 and #a.toasts == 0)
+  check("raid case 5 no Wanted", Sim.Entries(a) == 0 and sim:Count("WK") == 0)
+end
+do
+  local sim, a, b, d = RaidPair()
+  Recap(a, { Hit("OldBoss", "Creature-0-1-0-0-1-0", sim:Wall() - 3600, 0) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(2)
+  local item = b.toasts[1]
+  local mid = item and ToastMiddle(ToastBody(b.GR:GetModule("Death"), item))
+  check("stale raid hit keeps unknown display", mid == a.GR.Util.L("DEATH_TOAST_UNKNOWN"):match("\n(.+)\n")
+    or mid == "Cause unknown", mid)
+end
+do
+  local sim, a, b, d = RaidPair()
+  Recap(a, { RaidHit("Raidboss", "Creature-0-1-0-0-1-0", sim:Wall()) })
+  a.env.C_DeathRecap = { GetRecapEvents = function()
+    local hit = RaidHit("Raidboss", nil, sim:Wall())
+    hit.overkill = -1
+    return { hit }
+  end }
+  Event(d, "PLAYER_DEAD")
+  sim:Run(2)
+  local item = b.toasts[1]
+  local mid = item and ToastMiddle(ToastBody(b.GR:GetModule("Death"), item))
+  check("nonlethal raid hit keeps unknown display", mid == "Cause unknown", mid)
+end
+do
+  local sim, a, _, d = Pair()
+  World(a, { dead = true })
+  local times = RecapTimes(a, sim, function() return {} end)
+  Event(d, "PLAYER_DEAD")
+  sim:Run(1.6)
+  check("empty recap fetch times", TimesMatch(times, { 0, 0.15, 0.5, 1.0, 1.5 }), table.concat(times, ","))
+  check("empty recap publishes once after extra read", #a.deaths == 1)
+end
+do
+  local sim, a, _, d = Pair()
+  World(a, { dead = true })
+  local times = RecapTimes(a, sim, function() error("recap failed") end)
+  Event(d, "PLAYER_DEAD")
+  sim:Run(1.2)
+  check("api error keeps short deadline", #a.deaths == 1 and not TimesMatch(times, { 0, 0.15, 0.5, 1.0, 1.5 }),
+    table.concat(times, ","))
+end
+do
+  local sim, a, _, d = Pair()
+  local SECRET = {}
+  a.env.issecretvalue = function(v) return v == SECRET end
+  World(a, { dead = true })
+  local times = RecapTimes(a, sim, function() return SECRET end)
+  Event(d, "PLAYER_DEAD")
+  sim:Run(1.2)
+  check("secret recap table keeps short deadline", #a.deaths == 1
+    and not TimesMatch(times, { 0, 0.15, 0.5, 1.0, 1.5 }), table.concat(times, ","))
+end
+do
+  local sim, a, _, d = Pair()
+  World(a, { dead = true })
+  local times = RecapTimes(a, sim, function()
+    return { RaidHit("Raidboss", nil, sim:Wall()) }
+  end)
+  Event(d, "PLAYER_DEAD")
+  sim:Run(1.2)
+  check("incomplete recap keeps short deadline", #a.deaths == 1
+    and not TimesMatch(times, { 0, 0.15, 0.5, 1.0, 1.5 }), table.concat(times, ","))
+end
+do
+  local sim, a, _, d = Pair()
+  local SECRET = {}
+  a.env.issecretvalue = function(v) return v == SECRET end
+  World(a, { dead = true })
+  local phase = "secret"
+  local times = RecapTimes(a, sim, function()
+    if phase == "secret" then
+      return { { event = "SPELL_DAMAGE", sourceName = SECRET, sourceGUID = SECRET, amount = 80, overkill = 0 } }
+    end
+    return {}
+  end)
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.3)
+  phase = "empty"
+  a.env.issecretvalue = function() return false end
+  sim:Run(1.0)
+  check("LONG then empty keeps prior deadline", #a.deaths == 1
+    and not TimesMatch(times, { 0, 0.15, 0.5, 1.0, 1.5 }), table.concat(times, ","))
+end
+do
+  local sim, a, b, d = RaidPair()
+  local readyAt = 1.2
+  local deathWall = sim:Wall()
+  a.env.C_DeathRecap = { GetRecapEvents = function()
+    if sim.clock + 1e-9 >= readyAt then
+      return { RaidHit("Ganker", "Player-1-ABCDEF", deathWall) }
+    end
+    return {}
+  end }
+  Event(d, "PLAYER_DEAD")
+  sim:Run(2)
+  check("late raid player extra read adds no Wanted", Sim.Entries(a) == 0 and Sim.Entries(b) == 0
+    and sim:Count("WK") == 0)
+  check("late raid player extra read publishes once", #a.deaths == 1 and sim:Count("DEATH") == 1)
+end
+do
+  local sim, a, b, d = Pair()
+  World(a, { dead = true })
+  Recap(a, { Hit("Ganker", "Player-1-ABCDEF", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(2)
+  check("regular raid-unrelated player still Wanted once", Sim.Level(a, "Ganker-Realm") == 1
+    and Sim.Level(b, "Ganker-Realm") == 1)
+end
+do
+  local sim, a, _, d = Pair()
+  local SECRET = {}
+  World(a, { dead = true })
+  a.env.C_DeathRecap = { GetRecapEvents = function()
+    if sim.clock + 1e-9 >= 1.2 then
+      a.env.issecretvalue = function(v) return v == SECRET end
+      return { { event = "SPELL_DAMAGE", sourceName = SECRET, sourceGUID = SECRET,
+        amount = 80, overkill = 0, timestamp = sim:Wall() } }
+    end
+    return {}
+  end }
+  Event(d, "PLAYER_DEAD")
+  sim:Run(1.7)
+  check("secret fifth read publishes once without LONG series", #a.deaths == 1)
+  sim:Run(5)
+  check("secret fifth read does not republish", #a.deaths == 1)
+end
+do
+  local sim, a, b = RaidPair()
+  b.env.C_Spell = { GetSpellInfo = function(id) if id == 133 then return { name = "Fireball" } end end }
+  b.GR.Comm:OnAddonMessage("GildenRadar", "DEATH|?|0|Zone|0|unknown||old-unk-1||133|||", "GUILD", "Alice-Realm")
+  local first = b.toasts[1]
+  local mid1 = first and ToastMiddle(ToastBody(b.GR:GetModule("Death"), first))
+  check("legacy unknown with spell id stays Cause unknown", mid1 == "Cause unknown", mid1)
+  b.GR.Comm:OnAddonMessage("GildenRadar",
+    "DEATH|?|0|Zone|0|unknown||new-unk-2||133|||spell|", "GUILD", "Alice-Realm")
+  local second = b.toasts[2]
+  local mid2 = second and ToastMiddle(ToastBody(b.GR:GetModule("Death"), second))
+  check("marked spell display shows Fireball only", mid2 == "Fireball", mid2)
+  b.env.C_Spell = { GetSpellInfo = function() return nil end }
+  b.GR.Comm:OnAddonMessage("GildenRadar",
+    "DEATH|?|0|Zone|0|unknown||new-unk-3||999|||spell|", "GUILD", "Alice-Realm")
+  local third = b.toasts[3]
+  local mid3 = third and ToastMiddle(ToastBody(b.GR:GetModule("Death"), third))
+  check("unresolved marked spell invents no attack name", mid3 == "Cause unknown", mid3)
 end
 
 print(string.format("\n%d failures", failures))

@@ -65,6 +65,9 @@ local function Pair(seed)
     extraFiles = files,
     env = { CreateFrame = Frame, GetLocale = function() return "deDE" end },
   })
+  local de = assert(loadfile("Localization/deDE.lua"))
+  setfenv(de, b.env)
+  de()
   for _, c in ipairs({ a, b }) do
     c.toasts, c.deaths = {}, {}
     c.GR.ToastQueue.Enqueue = function(item)
@@ -339,6 +342,156 @@ do
     b.toasts[1] and b.toasts[1].victim)
   check("dedupe raw forever name blocks repeat",
     Death(b).TryClaimToast("Ingoo-Endstation", "utf8-dedupe-1") == false)
+end
+
+local function StripToast(s)
+  return (tostring(s or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+end
+local function ToastMiddle(body)
+  local plain = StripToast(body)
+  local n = 0
+  for line in (plain .. "\n"):gmatch("(.-)\n") do
+    n = n + 1
+    if n == 2 then return line end
+  end
+  return plain
+end
+local function ToastBody(death, item)
+  item = item or {}
+  if death.FormatToastBody then return death.FormatToastBody(item) end
+  local attack = death.ResolveAttackLine(item.cause, item.spellKind, item.spellId, item.spell)
+  return death.FormatDeathLine(item.victim, item.cause, item.killer, attack, item.zone, item.faction, item.pet)
+end
+local function RaidHit(name, guid, stamp)
+  return {
+    event = "SPELL_DAMAGE", sourceName = name, sourceGUID = guid,
+    spellName = "Fireball", spellId = 133, timestamp = stamp, overkill = 0, amount = 100,
+  }
+end
+
+do
+  local sim, a, b = Pair(920)
+  check("german receiver toast unknown is German",
+    b.GR.Util.L("DEATH_TOAST_UNKNOWN"):find("Ursache unbekannt", 1, true) ~= nil,
+    b.GR.Util.L("DEATH_TOAST_UNKNOWN"))
+  check("english sender toast unknown stays English",
+    a.GR.Util.L("DEATH_TOAST_UNKNOWN"):find("Cause unknown", 1, true) ~= nil)
+  a.env.C_Spell = { GetSpellInfo = function(id) if id == 133 then return { name = "Fireball" } end end }
+  b.env.C_Spell = { GetSpellInfo = function(id) if id == 133 then return { name = "Feuerball" } end end }
+  a.env.IsInInstance = function() return true, "raid" end
+  b.env.IsInInstance = function() return true, "raid" end
+  a.env.UnitIsDeadOrGhost = function() return true end
+  a.env.UnitAffectingCombat = function() return false end
+  a.env.C_DeathRecap = { GetRecapEvents = function()
+    return { RaidHit("Raidboss", nil, sim:Wall()) }
+  end }
+  local frame = Death(a)._eventFrame
+  frame._scripts.OnEvent(frame, "PLAYER_DEAD")
+  sim:Run(2)
+  local item = b.toasts[1]
+  local mid = item and ToastMiddle(ToastBody(Death(b), item))
+  check("locale case 2 german full name and ability", mid == "Raidboss [Feuerball]", mid)
+  check("locale case 2 ShowDeathToast passes overlay", item and item.displayKind == "source"
+    and item.displayName == "Raidboss", item and item.displayKind)
+end
+do
+  local sim, a, b = Pair(921)
+  a.env.C_Spell = { GetSpellInfo = function(id) if id == 133 then return { name = "Fireball" } end end }
+  b.env.C_Spell = { GetSpellInfo = function(id) if id == 133 then return { name = "Feuerball" } end end }
+  a.env.IsInInstance = function() return true, "raid" end
+  a.env.UnitIsDeadOrGhost = function() return true end
+  a.env.UnitAffectingCombat = function() return false end
+  a.env.C_DeathRecap = { GetRecapEvents = function()
+    return { { event = "SPELL_DAMAGE", spellId = 133, timestamp = sim:Wall(), overkill = 0, amount = 100 } }
+  end }
+  Death(a)._eventFrame._scripts.OnEvent(Death(a)._eventFrame, "PLAYER_DEAD")
+  sim:Run(2)
+  local item = b.toasts[1]
+  local mid = item and ToastMiddle(ToastBody(Death(b), item))
+  check("locale case 3 german ability only", mid == "Feuerball", mid)
+end
+do
+  local sim, a, b = Pair(922)
+  a.env.C_Spell = { GetSpellInfo = function(id) if id == 133 then return { name = "Fireball" } end end }
+  b.env.C_Spell = { GetSpellInfo = function(id) if id == 133 then return { name = "Feuerball" } end end }
+  a.env.IsInInstance = function() return true, "raid" end
+  a.env.UnitIsDeadOrGhost = function() return true end
+  a.env.UnitAffectingCombat = function() return false end
+  a.env.C_DeathRecap = { GetRecapEvents = function()
+    return { { event = "SPELL_DAMAGE", spellName = "Fireball", timestamp = sim:Wall(), overkill = 0, amount = 100 } }
+  end }
+  Death(a)._eventFrame._scripts.OnEvent(Death(a)._eventFrame, "PLAYER_DEAD")
+  sim:Run(2)
+  local item = b.toasts[1]
+  local mid = item and ToastMiddle(ToastBody(Death(b), item))
+  check("locale case 3 readable spell name only", mid == "Fireball", mid)
+end
+do
+  -- Other language direction: German sender, English receiver.
+  local sim = Sim.New(923)
+  local files = {
+    "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/WantedPanel.lua",
+    "Modules/Death.lua", "Modules/UI.lua",
+  }
+  local a = sim:AddClient("Alice", {
+    extraFiles = files,
+    env = { CreateFrame = Frame, GetLocale = function() return "deDE" end },
+  })
+  local de = assert(loadfile("Localization/deDE.lua"))
+  setfenv(de, a.env)
+  de()
+  local b = sim:AddClient("Bob", {
+    extraFiles = files,
+    env = { CreateFrame = Frame, GetLocale = function() return "enUS" end },
+  })
+  for _, c in ipairs({ a, b }) do
+    c.toasts = {}
+    c.GR.ToastQueue.Enqueue = function(item) c.toasts[#c.toasts + 1] = item; return true end
+    Death(c).ResetSeenForTest()
+  end
+  check("german sender toast unknown is German",
+    a.GR.Util.L("DEATH_TOAST_UNKNOWN"):find("Ursache unbekannt", 1, true) ~= nil)
+  a.env.C_Spell = { GetSpellInfo = function(id) if id == 133 then return { name = "Feuerball" } end end }
+  b.env.C_Spell = { GetSpellInfo = function(id) if id == 133 then return { name = "Fireball" } end end }
+  a.env.IsInInstance = function() return true, "raid" end
+  a.env.UnitIsDeadOrGhost = function() return true end
+  a.env.UnitAffectingCombat = function() return false end
+  a.env.C_DeathRecap = { GetRecapEvents = function()
+    return { RaidHit("Raidboss", "Creature-0-1-0-0-1-0", sim:Wall()) }
+  end }
+  Death(a)._eventFrame._scripts.OnEvent(Death(a)._eventFrame, "PLAYER_DEAD")
+  sim:Run(2)
+  local item = b.toasts[1]
+  local mid = item and ToastMiddle(ToastBody(Death(b), item))
+  check("locale reverse case 1 english mob line", mid == "Mob: Raidboss [Fireball]", mid)
+end
+do
+  local sim, a, b = Pair(924)
+  a.env.C_Spell = { GetSpellInfo = function(id) if id == 133 then return { name = "Fireball" } end end }
+  b.env.C_Spell = { GetSpellInfo = function(id) if id == 133 then return { name = "Feuerball" } end end }
+  a.env.IsInInstance = function() return true, "raid" end
+  a.env.UnitIsDeadOrGhost = function() return true end
+  a.env.UnitAffectingCombat = function() return false end
+  local readyAt, deathWall = 1.2, sim:Wall()
+  a.env.C_DeathRecap = { GetRecapEvents = function()
+    if sim.clock + 1e-9 >= readyAt then
+      return { RaidHit("Raidboss", "Creature-0-1-0-0-1-0", deathWall) }
+    end
+    return {}
+  end }
+  Death(a)._eventFrame._scripts.OnEvent(Death(a)._eventFrame, "PLAYER_DEAD")
+  sim:Run(1.45)
+  check("locale case 5 unpublished before extra read", #b.toasts == 0)
+  sim:Run(0.3)
+  local item = b.toasts[1]
+  local death = Death(b)
+  local body = item and ToastBody(death, item)
+  local mid = body and ToastMiddle(body)
+  check("locale case 5 german mob line", mid == "Mob: Raidboss [Feuerball]", mid)
+  b.GR.db.death = b.GR.db.death or {}
+  b.GR.db.death.toastStyle = "classic"
+  local classic = body and StripToast(body):gsub("\n", " · ")
+  check("classic one-line keeps overlay text", classic and classic:find("Mob: Raidboss [Feuerball]", 1, true) ~= nil, classic)
 end
 
 print(string.format("DeathLocale: %d failures", fails))

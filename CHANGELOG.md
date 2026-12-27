@@ -1,5 +1,9 @@
 # AngryMurlocs Changelog
 
+## 1.0.7
+
+- Death toast can show a readable boss or spell name even when the killer is unclear
+
 ## 1.0.6
 
 - Guild roster updates no longer error

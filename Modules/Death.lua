@@ -242,20 +242,36 @@ local function ResolveSpellIdLocal(spellId)
   return nil
 end
 
+local DISPLAY_KINDS = { mob = true, source = true, spell = true }
+
+local function ValidDisplayKind(kind)
+  return DISPLAY_KINDS[kind] and kind or nil
+end
+
 -- Locked attack-line resolve (receiver locale). See AGENTS.md synced notifications.
 -- 1) confirmed melee/env kind → U.L
 -- 2) spell-like → spellId first, then kind / legacy prose / unknown
 -- 3) RAW / prose-only → legacy spell text
-local function ResolveAttackLine(cause, spellKind, spellId, legacySpell)
-  if cause == "unknown" then return "" end
+-- Overlay display may resolve a spell for unknown scoring, but never invents a name.
+local function ResolveAttackLine(cause, spellKind, spellId, legacySpell, displayKind)
+  displayKind = ValidDisplayKind(displayKind)
+  if cause == "unknown" and not displayKind then return "" end
   spellKind = tostring(spellKind or "")
-  if spellKind ~= "" and MELEE_ENV_KINDS[spellKind] then
+  if not displayKind and spellKind ~= "" and MELEE_ENV_KINDS[spellKind] then
     local key = SPELLKIND_LOCALE[spellKind]
     return key and U.L(key) or U.L("DEATH_ENV_OTHER")
   end
   local legacy = type(legacySpell) == "string" and legacySpell or ""
   if legacy == U.L("UNKNOWN_KILLER") then legacy = "" end
   local hasId = tonumber(spellId) ~= nil
+  if displayKind then
+    if hasId then
+      local name = ResolveSpellIdLocal(spellId)
+      if name then return name end
+    end
+    if legacy ~= "" then return legacy end
+    return ""
+  end
   local spellLike = hasId or spellKind == "RANGED" or spellKind == "UNKNOWN_ATTACK"
     or (cause == "player" or cause == "mob")
   if spellLike and (hasId or spellKind == "RANGED" or spellKind == "UNKNOWN_ATTACK" or legacy == "") then
@@ -290,20 +306,39 @@ local function KillerForDisplay(killer, faction, pet, cause)
   return killer
 end
 
-local function FormatDeathLine(victim, cause, killer, spell, zone, faction, pet)
+local function FormatDeathLine(victim, cause, killer, spell, zone, faction, pet, displayKind, displayName)
   zone = (zone and zone ~= "") and zone or "?"
-  killer = KillerForDisplay(killer, faction, pet, cause)
+  displayKind = ValidDisplayKind(displayKind)
   local body
-  if cause == "unknown" then
-    body = string.format(U.L("DEATH_TOAST_UNKNOWN"), victim, zone)
-  elseif cause == "player" then
-    body = string.format(U.L("DEATH_TOAST_PLAYER"), victim, killer, spell, zone)
-  elseif cause == "mob" then
+  if displayKind == "mob" and type(displayName) == "string" and displayName ~= "" and spell and spell ~= "" then
+    killer = KillerForDisplay(displayName, nil, nil, "mob")
     body = string.format(U.L("DEATH_TOAST_MOB"), victim, killer, spell, zone)
-  else
+  elseif displayKind == "source" and type(displayName) == "string" and displayName ~= "" and spell and spell ~= "" then
+    body = string.format(U.L("DEATH_TOAST_SOURCE"), victim, displayName, spell, zone)
+  elseif displayKind == "spell" and spell and spell ~= "" then
     body = string.format(U.L("DEATH_TOAST_ENV"), victim, spell, zone)
+  else
+    killer = KillerForDisplay(killer, faction, pet, cause)
+    if cause == "unknown" then
+      body = string.format(U.L("DEATH_TOAST_UNKNOWN"), victim, zone)
+    elseif cause == "player" then
+      body = string.format(U.L("DEATH_TOAST_PLAYER"), victim, killer, spell, zone)
+    elseif cause == "mob" then
+      body = string.format(U.L("DEATH_TOAST_MOB"), victim, killer, spell, zone)
+    else
+      body = string.format(U.L("DEATH_TOAST_ENV"), victim, spell, zone)
+    end
   end
   return body
+end
+
+local function FormatToastBody(item)
+  item = item or {}
+  local displayKind = ValidDisplayKind(item.displayKind)
+  local attack = ResolveAttackLine(item.cause, item.spellKind, item.spellId, item.spell, displayKind)
+  return FormatDeathLine(
+    U.DisplayCharName(item.victim), item.cause, item.killer, attack, item.zone, item.faction, item.pet,
+    displayKind, item.displayName)
 end
 
 local function NewEventId()
@@ -351,12 +386,16 @@ function Death.SpellKindLocaleKeys()
   return SPELLKIND_LOCALE
 end
 
-function Death.ResolveAttackLine(cause, spellKind, spellId, legacySpell)
-  return ResolveAttackLine(cause, spellKind, spellId, legacySpell)
+function Death.ResolveAttackLine(cause, spellKind, spellId, legacySpell, displayKind)
+  return ResolveAttackLine(cause, spellKind, spellId, legacySpell, displayKind)
 end
 
-function Death.FormatDeathLine(victim, cause, killer, spell, zone, faction, pet)
-  return FormatDeathLine(victim, cause, killer, spell, zone, faction, pet)
+function Death.FormatDeathLine(victim, cause, killer, spell, zone, faction, pet, displayKind, displayName)
+  return FormatDeathLine(victim, cause, killer, spell, zone, faction, pet, displayKind, displayName)
+end
+
+function Death.FormatToastBody(item)
+  return FormatToastBody(item)
 end
 
 local function DisplayDeathToast(item, done)
@@ -377,9 +416,7 @@ local function DisplayDeathToast(item, done)
     UIFrameFadeRemoveFrame(f)
   end
   displayDone = done
-  local attack = ResolveAttackLine(item.cause, item.spellKind, item.spellId, item.spell)
-  local body = FormatDeathLine(
-    U.DisplayCharName(item.victim), item.cause, item.killer, attack, item.zone, item.faction, item.pet)
+  local body = FormatToastBody(item)
   if f._amToastStyle == "classic" then
     body = body:gsub("\n", " · ")
     f.text:SetText("|cffff3333" .. U.L("DEATH_BADGE") .. "|r  " .. body)
@@ -484,6 +521,8 @@ local function ShowDeathToast(item)
       eventId = item.eventId,
       faction = item.faction,
       pet = item.pet,
+      displayKind = item.displayKind,
+      displayName = item.displayName,
     })
     return
   end
@@ -567,27 +606,43 @@ local function Plain(v)
 end
 
 -- Fetch Death Recap event tables (Forever: CLEU off, Recap often still works).
+-- Status: ok / empty / error / secret. Extra empty retry uses only a readable empty table.
+local function ReadRecapAPI(fn, source)
+  if type(fn) ~= "function" then return nil, nil, false, "missing" end
+  local ok, events = pcall(fn)
+  local secret = ok and type(issecretvalue) == "function" and issecretvalue(events) or false
+  if not ok then return nil, source, false, "error" end
+  events = Plain(events)
+  if type(events) == "table" and #events > 0 then
+    return events, source, secret, "ok"
+  end
+  if type(events) == "table" then
+    return events, source, secret, "empty"
+  end
+  if secret then return nil, source, true, "secret" end
+  return nil, source, false, "error"
+end
+
 local function FetchRecapEvents()
-  local hasSecret = false
+  local events, src, hasSecret, status = nil, nil, false, "error"
   if C_DeathRecap and type(C_DeathRecap.GetRecapEvents) == "function" then
-    local ok, events = pcall(C_DeathRecap.GetRecapEvents)
-    if ok and type(issecretvalue) == "function" and issecretvalue(events) then hasSecret = true end
-    events = ok and Plain(events) or nil
-    if type(events) == "table" and #events > 0 then
-      return events, "C_DeathRecap.GetRecapEvents", hasSecret
-    end
+    events, src, hasSecret, status = ReadRecapAPI(C_DeathRecap.GetRecapEvents, "C_DeathRecap.GetRecapEvents")
+    if status == "ok" then return events, src, hasSecret, status end
   end
   if type(DeathRecap_GetEvents) == "function" then
-    local ok, events = pcall(DeathRecap_GetEvents)
-    if ok and type(issecretvalue) == "function" and issecretvalue(events) then hasSecret = true end
-    events = ok and Plain(events) or nil
-    if type(events) == "table" and #events > 0 then
-      return events, "DeathRecap_GetEvents", hasSecret
+    local ev2, src2, secret2, status2 = ReadRecapAPI(DeathRecap_GetEvents, "DeathRecap_GetEvents")
+    if status2 == "ok" then return ev2, src2, secret2 or hasSecret, status2 end
+    if status == "missing" or status == "error" then
+      events, src, hasSecret, status = ev2, src2, secret2 or hasSecret, status2
+    elseif status2 == "secret" and status ~= "empty" then
+      events, src, hasSecret, status = ev2, src2, true, "secret"
     end
   end
   -- ID 1 can describe a historical death. Never substitute it for the current
   -- default recap, which may still be unavailable on the PLAYER_DEAD frame.
-  return nil, nil, hasSecret
+  if status == "empty" then return events or {}, src, hasSecret, "empty" end
+  if status == "secret" then return nil, src, true, "secret" end
+  return nil, nil, hasSecret, "error"
 end
 
 local function PlainNumber(v)
@@ -781,6 +836,27 @@ local function HitResult(pick, atk, extra)
   return info
 end
 
+local function HasReadableSpell(atk)
+  if type(atk) ~= "table" then return false end
+  if type(atk.spell) == "string" and atk.spell ~= "" then return true end
+  return tonumber(atk.spellId) ~= nil
+end
+
+-- Display overlay only. Never changes cause, reliable, or killer scoring.
+local function AttachUnknownDisplay(info, pick, atk)
+  if type(info) ~= "table" or info.cause ~= "unknown" or info.pending then return info end
+  if not pick or not pick.lethal or pick.nameSecret or pick.guidSecret then return info end
+  local name = pick.sourceName
+  local hasSpell = HasReadableSpell(atk)
+  if type(name) == "string" and name ~= "" and hasSpell then
+    info.displayKind = "source"
+    info.displayName = name
+  elseif hasSpell then
+    info.displayKind = "spell"
+  end
+  return info
+end
+
 -- Recap event list -> attribution. Owner lookup uses unit tokens when present.
 -- A Player-* GUID, or a plain name plus the player flag, is a reliable player kill.
 local function AttributionFromRecapEvents(events, context)
@@ -889,21 +965,28 @@ local function AttributionFromRecapEvents(events, context)
   end
 
   -- An incomplete identity does not prove either a mob or an environmental kill.
-  return HitResult(pick, atk, { cause = "unknown", suspect = name })
+  return AttachUnknownDisplay(HitResult(pick, atk, { cause = "unknown", suspect = name }), pick, atk)
 end
 
 local function ReadRecapAttribution(deathWall, context)
   context = context or {}
   context.events = {}
-  local events, src, hasSecret = FetchRecapEvents()
+  local events, src, hasSecret, fetchStatus = FetchRecapEvents()
   context.hasSecret = hasSecret
   context.source = src
+  context.fetchStatus = fetchStatus
   context.deathWall = deathWall or U.WallTime()
   local info = AttributionFromRecapEvents(events, context)
   context.picked = info
   context.pending = info and info.pending or false
   if not info then
-    context.rejectReason = events and "no_damage_candidate" or "empty"
+    if fetchStatus == "empty" then
+      context.rejectReason = "empty"
+    elseif events then
+      context.rejectReason = "no_damage_candidate"
+    else
+      context.rejectReason = fetchStatus or "empty"
+    end
     return nil
   end
   -- Known epoch timestamps must match this death. Relative-time client formats
@@ -1288,8 +1371,13 @@ function Death:BroadcastLocalDeath(info, snapshot, recapContext)
   local cause = info.cause or "unknown"
   local spellKind = info.spellKind
   local spellId = info.spellId
+  local displayKind = ValidDisplayKind(info.displayKind)
+  local displayName = (displayKind and type(info.displayName) == "string" and info.displayName ~= "")
+    and Sanitize(info.displayName, DEATH_NAME_MAX) or nil
+  if displayKind == "source" and not displayName then displayKind = nil end
+  if displayKind == "mob" and not displayName then displayKind = nil end
   -- Compat: always fill legacy spell with sender-locale display prose for old peers.
-  local legacySpell = ResolveAttackLine(cause, spellKind, spellId, info.spell)
+  local legacySpell = ResolveAttackLine(cause, spellKind, spellId, info.spell, displayKind)
   local eventId = snapshot.eventId or pendingEventId or NewEventId()
   snapshot.eventId = eventId
   pendingEventId = nil
@@ -1350,12 +1438,14 @@ function Death:BroadcastLocalDeath(info, snapshot, recapContext)
     eventId = eventId,
     faction = faction,
     pet = pet,
+    displayKind = displayKind,
+    displayName = displayName,
   })
 
   if not IsInGuild() then return end
-  -- DEATH|killer|isPlayer|zone|mapId|cause|spell|eventId|spellKind|spellId|faction|pet
+  -- DEATH|killer|isPlayer|zone|mapId|cause|spell|eventId|spellKind|spellId|faction|pet|displayKind|displayName
   Comm:Send(string.format(
-    "DEATH|%s|%d|%s|%d|%s|%s|%s|%s|%s|%s|%s",
+    "DEATH|%s|%d|%s|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s",
     killerWire,
     cause == "player" and 1 or 0,
     Sanitize(zone, DEATH_FIELD_MAX),
@@ -1366,7 +1456,9 @@ function Death:BroadcastLocalDeath(info, snapshot, recapContext)
     Sanitize(spellKind or "", 32),
     spellId and tostring(math.floor(tonumber(spellId) or 0)) or "",
     faction or "",
-    Sanitize(pet or "", DEATH_NAME_MAX)
+    Sanitize(pet or "", DEATH_NAME_MAX),
+    Sanitize(displayKind or "", 16),
+    Sanitize(displayName or "", DEATH_NAME_MAX)
   ), "kill", "death", snapshot.scopeKey and { scopeKey = snapshot.scopeKey } or nil)
 end
 
@@ -1414,6 +1506,27 @@ local function ReleasePending(info)
   return info
 end
 
+local function OverlayFromLateRecap(scoreInfo, recapInfo)
+  if type(scoreInfo) ~= "table" then return scoreInfo end
+  if type(recapInfo) ~= "table" or recapInfo.pending then return scoreInfo end
+  if recapInfo.cause == "mob" and type(recapInfo.killer) == "string" and recapInfo.killer ~= "" then
+    scoreInfo.displayKind = "mob"
+    scoreInfo.displayName = recapInfo.killer
+    scoreInfo.spell = recapInfo.spell
+    scoreInfo.spellKind = recapInfo.spellKind
+    scoreInfo.spellId = recapInfo.spellId
+    return scoreInfo
+  end
+  if ValidDisplayKind(recapInfo.displayKind) then
+    scoreInfo.displayKind = recapInfo.displayKind
+    scoreInfo.displayName = recapInfo.displayName
+    scoreInfo.spell = recapInfo.spell
+    scoreInfo.spellKind = recapInfo.spellKind
+    scoreInfo.spellId = recapInfo.spellId
+  end
+  return scoreInfo
+end
+
 local function QueueLocalDeath()
   if deathCycleActive then return end
   deathCycleActive = true
@@ -1433,6 +1546,9 @@ local function QueueLocalDeath()
   local SHORT = { 0.15, 0.35, 0.5 }
   local LONG = { 0.2, 0.5, 1.0, 2.0, 4.0 }
   local attempt = 0
+  local usedLong = false
+  local extraEmptyRead = false
+  local frozenScore, frozenContext
   local function TryResolve()
     resolveTimer = nil
     if serial ~= deathSerial or not Death.enabled then return end
@@ -1445,6 +1561,16 @@ local function QueueLocalDeath()
     -- retry crossed its TTL, a mirror timer stopped, or PLAYER_DEAD repeated.
     npcDeathHint = npcDeathHint or recapContext.envHint
     snapshot.npcEnvHint = npcDeathHint
+    if extraEmptyRead then
+      -- Scoring stays the unknown result frozen at the end of SHORT.
+      info = OverlayFromLateRecap(frozenScore or info, info)
+      recapContext = frozenContext or recapContext
+      info = TryRecoverNpcRecap(info, recapContext, snapshot) or info
+      Death:BroadcastLocalDeath(info, snapshot, recapContext)
+      ClearDeathEvidence()
+      return
+    end
+    if info and info.pending then usedLong = true end
     local waits = (info and info.pending) and LONG or SHORT
     local settled = info and not info.pending and (
       info.source == "cleu" or (info.source == "recap" and info.cause ~= "unknown") or attempt >= #waits
@@ -1457,6 +1583,14 @@ local function QueueLocalDeath()
       settled = true
     end
     if settled then
+      if not usedLong and recapContext and recapContext.fetchStatus == "empty"
+        and not (info and info.pending) then
+        frozenScore = info
+        frozenContext = recapContext
+        extraEmptyRead = true
+        resolveTimer = C_Timer.NewTimer(0.50, TryResolve)
+        return
+      end
       info = TryRecoverNpcRecap(info, recapContext, snapshot) or info
       Death:BroadcastLocalDeath(info, snapshot, recapContext)
       ClearDeathEvidence()
@@ -1466,6 +1600,14 @@ local function QueueLocalDeath()
     local delay = waits[attempt]
     if not delay then
       if info and info.pending then ReleasePending(info) end
+      if not usedLong and recapContext and recapContext.fetchStatus == "empty"
+        and not extraEmptyRead then
+        frozenScore = info
+        frozenContext = recapContext
+        extraEmptyRead = true
+        resolveTimer = C_Timer.NewTimer(0.50, TryResolve)
+        return
+      end
       info = TryRecoverNpcRecap(info, recapContext, snapshot) or info
       Death:BroadcastLocalDeath(info, snapshot, recapContext)
       ClearDeathEvidence()
@@ -1608,6 +1750,8 @@ function Death:OnEnable()
       eventId = data.eventId,
       faction = data.faction,
       pet = data.pet,
+      displayKind = data.displayKind,
+      displayName = data.displayName,
     })
   end)
 
