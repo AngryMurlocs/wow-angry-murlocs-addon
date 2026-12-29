@@ -31,11 +31,14 @@ local function World(c, w)
   e.IsFalling = function() return w.falling or false end
   e.UnitIsDeadOrGhost = function() return w.dead or false end
 end
-local function Pair()
+local function Pair(opts)
+  opts = opts or {}
   serial = serial + 1
   local sim = Sim.New(400 + serial)
   local files = { "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/WantedPanel.lua", "Modules/Death.lua" }
-  local a = sim:AddClient("Alice", { extraFiles = files, env = { CreateFrame = Frame } })
+  local envA = { CreateFrame = Frame }
+  if opts.env then for k, v in pairs(opts.env) do envA[k] = v end end
+  local a = sim:AddClient("Alice", { extraFiles = files, env = envA })
   local b = sim:AddClient("Bob", { extraFiles = files, env = { CreateFrame = Frame } })
   for _, c in ipairs({ a, b }) do
     World(c)
@@ -782,6 +785,533 @@ do
   sim:Run(2)
   check("duplicate death during rollback cannot recover NPC", #a.deaths == 1
     and a.deaths[1].data.cause == "unknown")
+end
+
+do
+  local sim, a, b, d = Pair()
+  local w = { dead = true, spirit = false }
+  World(a, w)
+  a.env.UnitClass = function() return "Priest", "PRIEST" end
+  a.env.C_UnitAuras = a.env.C_UnitAuras or {}
+  a.env.C_UnitAuras.GetPlayerAuraBySpellID = function(id)
+    if w.spirit and id == 27827 then return { spellId = id } end
+  end
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  check("first death resolves immediately", #a.deaths == 1
+    and a.deaths[1].data.killer == "FatalWolf")
+  w.dead, w.spirit = false, true
+  sim:Run(14.9)
+  w.dead, w.spirit = true, false
+  Recap(a, {})
+  Event(d, "PLAYER_DEAD")
+  sim:Run(3)
+  check("spirit end keeps one update per client", #a.deaths == 1 and #b.deaths == 1)
+  check("spirit end keeps one wire", sim:Count("DEATH") == 1)
+  check("only the correct guild toast", #b.toasts == 1 and #a.toasts == 0
+    and b.toasts[1].cause == "mob" and b.toasts[1].killer == "FatalWolf"
+    and b.toasts[1].eventId == a.deaths[1].data.eventId)
+  check("no Wanted for mob", sim:Count("WK") == 0 and Sim.Entries(a) == 0)
+end
+
+local function PriestEnv()
+  return { UnitClass = function() return "Priest", "PRIEST" end }
+end
+local function BindSpirit(a, w, secret)
+  a.env.UnitClass = function() return "Priest", "PRIEST" end
+  a.env.C_UnitAuras = a.env.C_UnitAuras or {}
+  a.env.C_UnitAuras.GetPlayerAuraBySpellID = function(id)
+    if w.auraMode == "none" then return end
+    if w.auraMode == "error" then error("aura failed") end
+    if w.auraMode == "secret" then return secret end
+    if w.auraMode == "secretField" then return { spellId = secret } end
+    if w.spirit and id == 27827 then return { spellId = id } end
+    return nil
+  end
+end
+local function PriestPair()
+  return Pair({ env = PriestEnv() })
+end
+
+-- Form already visible on the first death; ticker alone must not unlock.
+do
+  local sim, a, b, d = PriestPair()
+  local w = { dead = true, spirit = true }
+  World(a, w)
+  BindSpirit(a, w)
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  check("form at first death still resolves immediately", #a.deaths == 1
+    and a.deaths[1].data.killer == "FatalWolf")
+  w.dead = false
+  sim:Run(0.6)
+  check("ticker during visible form keeps one death", #a.deaths == 1 and sim:Count("DEATH") == 1)
+  w.dead, w.spirit = true, false
+  Recap(a, {})
+  Event(d, "PLAYER_DEAD")
+  sim:Run(2)
+  check("form at first death still one guild toast", #b.toasts == 1
+    and b.toasts[1].killer == "FatalWolf")
+end
+
+-- Form appears shortly after the first death; PLAYER_ALIVE before the first tick.
+do
+  local sim, a, b, d = PriestPair()
+  local w = { dead = true, spirit = false }
+  World(a, w)
+  BindSpirit(a, w)
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.dead, w.spirit = false, true
+  Event(d, "PLAYER_ALIVE")
+  w.dead, w.spirit = true, false
+  Recap(a, {})
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  check("PLAYER_ALIVE during form keeps one update", #a.deaths == 1 and #b.deaths == 1)
+  check("PLAYER_ALIVE during form keeps one wire", sim:Count("DEATH") == 1)
+end
+
+-- Same path with PLAYER_UNGHOST before the first tick.
+do
+  local sim, a, b, d = PriestPair()
+  local w = { dead = true, spirit = false }
+  World(a, w)
+  BindSpirit(a, w)
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.dead, w.spirit = false, true
+  Event(d, "PLAYER_UNGHOST")
+  w.dead, w.spirit = true, false
+  Recap(a, {})
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  check("PLAYER_UNGHOST during form keeps one death", #a.deaths == 1 and #b.toasts == 1)
+end
+
+-- Ticker sees living+form, then form ends one tick before the last PLAYER_DEAD.
+do
+  local sim, a, _, d = PriestPair()
+  local w = { dead = true, spirit = false }
+  World(a, w)
+  BindSpirit(a, w)
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.dead, w.spirit = false, true
+  sim:Run(0.6)
+  w.spirit = false
+  sim:Run(0.6)
+  w.dead = true
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  check("form end one tick before last PLAYER_DEAD stays one", #a.deaths == 1
+    and a.deaths[1].data.killer == "FatalWolf")
+end
+
+-- Delayed recap: first empty, next retry readable, form appears in between.
+do
+  local sim, a, b, d = PriestPair()
+  local w = { dead = true, spirit = false }
+  World(a, w)
+  BindSpirit(a, w)
+  local ready = false
+  a.env.C_DeathRecap = { GetRecapEvents = function()
+    if ready then return { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) } end
+    return {}
+  end }
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.dead, w.spirit = false, true
+  ready = true
+  sim:Run(2)
+  check("delayed recap during form publishes the real hit once", #a.deaths == 1
+    and a.deaths[1].data.killer == "FatalWolf" and #b.deaths == 1)
+end
+
+do
+  local sim, a, b, d = PriestPair()
+  local w = { dead = true, spirit = false }
+  World(a, w)
+  BindSpirit(a, w)
+  Recap(a, {})
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.dead, w.spirit = false, true
+  sim:Run(1.2)
+  w.dead, w.spirit = true, false
+  Event(d, "PLAYER_DEAD")
+  sim:Run(2)
+  check("empty recap through spirit stays one unknown", #a.deaths == 1 and #b.deaths == 1
+    and a.deaths[1].data.cause == "unknown")
+end
+
+do
+  local sim, a, b, d = PriestPair()
+  local w = { dead = true, spirit = false }
+  World(a, w)
+  BindSpirit(a, w)
+  Recap(a, { Hit("Ganker", "Player-1-ABCDEF", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.dead, w.spirit = false, true
+  sim:Run(0.6)
+  w.dead, w.spirit = true, false
+  Recap(a, {})
+  Event(d, "PLAYER_DEAD")
+  sim:Run(2)
+  check("spirit player death Wanted once locally", Sim.Level(a, "Ganker-Realm") == 1)
+  check("spirit player death Wanted once on guild peer", Sim.Level(b, "Ganker-Realm") == 1)
+  check("spirit player death stays one wire", sim:Count("DEATH") == 1)
+end
+
+-- Between two ticks: form end, second PLAYER_DEAD, rez, second real death.
+do
+  local sim, a, b, d = PriestPair()
+  local w = { dead = true, spirit = true }
+  World(a, w)
+  BindSpirit(a, w)
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  local id1 = a.deaths[1].data.eventId
+  w.dead, w.spirit = true, false
+  Event(d, "PLAYER_DEAD")
+  w.dead = false
+  Event(d, "PLAYER_ALIVE")
+  sim:Run(0.2)
+  Recap(a, { Hit("SecondWolf", "Creature-0-1-0-0-2-0", sim:Wall(), 1) })
+  w.dead = true
+  Event(d, "PLAYER_DEAD")
+  sim:Run(1)
+  check("rez between ticks allows a second death", #a.deaths == 2 and #b.deaths == 2)
+  check("rez between ticks uses distinct eventIds", a.deaths[2].data.eventId ~= id1)
+  check("rez between ticks keeps both causes", a.deaths[1].data.killer == "FatalWolf"
+    and a.deaths[2].data.killer == "SecondWolf")
+end
+
+-- Tick while form is gone and still living must not open the lock before the last death.
+do
+  local sim, a, _, d = PriestPair()
+  local w = { dead = true, spirit = true }
+  World(a, w)
+  BindSpirit(a, w)
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.dead, w.spirit = false, false
+  sim:Run(0.6)
+  w.dead = true
+  Recap(a, {})
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  check("tick in the form-end gap still one death", #a.deaths == 1)
+end
+
+-- After confirmed form end, rez must work even if the aura query is protected.
+for _, mode in ipairs({ "secret", "error", "missing" }) do
+  local sim, a, b, d = PriestPair()
+  local w = { dead = true, spirit = true }
+  local SECRET = {}
+  World(a, w)
+  BindSpirit(a, w, SECRET)
+  a.env.issecretvalue = function(v) return v == SECRET end
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.dead, w.spirit = true, false
+  Event(d, "PLAYER_DEAD")
+  w.dead = false
+  if mode == "missing" then
+    a.env.C_UnitAuras.GetPlayerAuraBySpellID = nil
+  else
+    w.auraMode = mode
+  end
+  Event(d, "PLAYER_ALIVE")
+  sim:Run(0.2)
+  Recap(a, { Hit("AfterUnlock", "Creature-0-1-0-0-3-0", sim:Wall(), 1) })
+  w.dead = true
+  Event(d, "PLAYER_DEAD")
+  sim:Run(1)
+  check("unlock after form end with aura " .. mode, #a.deaths == 2 and #b.deaths == 2
+    and a.deaths[2].data.killer == "AfterUnlock")
+end
+
+-- Priest without a form, aura always protected: later deaths must still report.
+do
+  local sim, a, _, d = PriestPair()
+  local w = { dead = true, spirit = false, auraMode = "secret" }
+  local SECRET = {}
+  World(a, w)
+  BindSpirit(a, w, SECRET)
+  a.env.issecretvalue = function(v) return v == SECRET end
+  Recap(a, { Hit("FirstWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.dead = false
+  Event(d, "PLAYER_ALIVE")
+  Recap(a, { Hit("NextWolf", "Creature-0-1-0-0-2-0", sim:Wall(), 1) })
+  w.dead = true
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.2)
+  check("protected aura without form does not lock later deaths", #a.deaths == 2
+    and a.deaths[2].data.killer == "NextWolf")
+end
+
+-- Aura reader outcomes: no payload, explicit nil, secret table, secret field.
+for _, mode in ipairs({ "none", "nil", "secret", "secretField" }) do
+  local sim, a, _, d = PriestPair()
+  local w = { dead = true, spirit = false, auraMode = mode == "nil" and nil or mode }
+  if mode == "nil" then w.auraMode = nil end
+  local SECRET = {}
+  World(a, w)
+  BindSpirit(a, w, SECRET)
+  a.env.issecretvalue = function(v) return v == SECRET end
+  Recap(a, { Hit("ReaderWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  check("aura reader " .. mode .. " still publishes first death", #a.deaths == 1)
+  w.dead = false
+  Event(d, "PLAYER_ALIVE")
+  Recap(a, { Hit("ReaderNext", "Creature-0-1-0-0-2-0", sim:Wall(), 1) })
+  w.dead = true
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.2)
+  check("aura reader " .. mode .. " allows next death without form", #a.deaths == 2
+    and a.deaths[2].data.killer == "ReaderNext")
+end
+
+do
+  local sim, a, _, d = PriestPair()
+  local w = { dead = true, spirit = true }
+  local SECRET = {}
+  World(a, w)
+  BindSpirit(a, w, SECRET)
+  a.env.issecretvalue = function(v) return v == SECRET end
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.auraMode = "secret"
+  w.dead = false
+  Event(d, "PLAYER_ALIVE")
+  w.auraMode = nil
+  w.spirit = true
+  Event(d, "PLAYER_ALIVE")
+  w.dead, w.spirit = true, false
+  Recap(a, {})
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  check("secret aura after seen form recovers without second death", #a.deaths == 1)
+end
+
+do
+  local sim, a, _, d = PriestPair()
+  local w = { dead = false, spirit = true }
+  World(a, w)
+  BindSpirit(a, w)
+  Recap(a, { Hit("OldWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  d:OnDisable()
+  d:OnEnable()
+  sim:Run(0.1)
+  check("enable in spirit form does not late-report", #a.deaths == 0)
+  w.dead, w.spirit = true, false
+  Event(d, "PLAYER_DEAD")
+  sim:Run(2)
+  check("enable in spirit form ignores form-end death", #a.deaths == 0)
+  w.dead = false
+  Event(d, "PLAYER_ALIVE")
+  Recap(a, { Hit("FreshWolf", "Creature-0-1-0-0-2-0", sim:Wall(), 1) })
+  w.dead = true
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.2)
+  check("after form enable a later real death reports", #a.deaths == 1
+    and a.deaths[1].data.killer == "FreshWolf")
+end
+
+do
+  local sim, a, _, d = PriestPair()
+  local w = { dead = true, spirit = false }
+  World(a, w)
+  BindSpirit(a, w)
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  d:OnDisable()
+  w.dead, w.spirit = false, true
+  d:OnEnable()
+  w.dead, w.spirit = true, false
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  check("disable enable in form keeps one death", #a.deaths == 1)
+end
+
+do
+  local sim, a, _, d = Pair()
+  local w = { dead = true, spirit = true }
+  World(a, w)
+  BindSpirit(a, w)
+  a.env.UnitClass = function() return "Mage", "MAGE" end
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.dead = false
+  Event(d, "PLAYER_ALIVE")
+  Recap(a, { Hit("MageNext", "Creature-0-1-0-0-2-0", sim:Wall(), 1) })
+  w.dead = true
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.2)
+  check("mage ignores spirit aura stub", #a.deaths == 2 and a.deaths[2].data.killer == "MageNext")
+end
+
+do
+  local sim, a, _, d = PriestPair()
+  local w = { dead = true, spirit = false }
+  World(a, w)
+  BindSpirit(a, w)
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  Event(d, "PLAYER_ALIVE") -- still dead, ghost release
+  sim:Run(0.1)
+  check("priest ghost release without form keeps one death", #a.deaths == 1)
+  w.dead = false
+  sim:Run(0.6)
+  Recap(a, { Hit("TickerWolf", "Creature-0-1-0-0-2-0", sim:Wall(), 1) })
+  w.dead = true
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.2)
+  check("priest without form unlocks on ticker", #a.deaths == 2
+    and a.deaths[2].data.killer == "TickerWolf")
+end
+
+do
+  local sim, a, _, d = PriestPair()
+  local w = { dead = true, spirit = false }
+  World(a, w)
+  BindSpirit(a, w)
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.dead = false
+  Event(d, "PLAYER_ALIVE")
+  sim:Run(0.2)
+  Recap(a, {})
+  w.dead = true
+  Event(d, "PLAYER_DEAD")
+  sim:Run(2)
+  check("priest rez then unknown second death still reports", #a.deaths == 2
+    and a.deaths[1].data.eventId ~= a.deaths[2].data.eventId
+    and a.deaths[2].data.cause == "unknown")
+end
+
+-- Identical prefix: death, living event with absent aura. Then either real rez
+-- or a late form. Inputs stay the same until after that living event.
+do
+  local sim, a, _, d = PriestPair()
+  local w = { dead = true, spirit = false }
+  World(a, w)
+  BindSpirit(a, w)
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.dead = false
+  Event(d, "PLAYER_ALIVE")
+  Recap(a, { Hit("AfterRez", "Creature-0-1-0-0-2-0", sim:Wall(), 1) })
+  w.dead = true
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.2)
+  check("identical prefix real rez reports second death", #a.deaths == 2
+    and a.deaths[2].data.killer == "AfterRez")
+end
+
+do
+  local sim, a, _, d = PriestPair()
+  local w = { dead = true, spirit = false }
+  World(a, w)
+  BindSpirit(a, w)
+  local ready = false
+  a.env.C_DeathRecap = { GetRecapEvents = function()
+    if ready then return { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) } end
+    return {}
+  end }
+  Event(d, "PLAYER_DEAD")
+  ready = true
+  sim:Run(2)
+  check("delayed prefix first death published", #a.deaths == 1)
+  w.dead = false
+  Event(d, "PLAYER_ALIVE")
+  Recap(a, { Hit("AfterDelayRez", "Creature-0-1-0-0-2-0", sim:Wall(), 1) })
+  w.dead = true
+  Event(d, "PLAYER_DEAD")
+  sim:Run(1)
+  check("delayed identical prefix real rez reports second death", #a.deaths == 2
+    and a.deaths[2].data.killer == "AfterDelayRez")
+end
+
+-- Form shortly after first death; ticker alone.
+do
+  local sim, a, _, d = PriestPair()
+  local w = { dead = true, spirit = false }
+  World(a, w)
+  BindSpirit(a, w)
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.dead, w.spirit = false, true
+  sim:Run(0.6)
+  w.dead, w.spirit = true, false
+  Recap(a, {})
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  check("ticker after late form keeps one death", #a.deaths == 1
+    and a.deaths[1].data.killer == "FatalWolf")
+end
+
+-- First aura read unreadable while still dead, next read shows the form.
+do
+  local sim, a, _, d = PriestPair()
+  local w = { dead = true, spirit = false, auraMode = "secret" }
+  local SECRET = {}
+  World(a, w)
+  BindSpirit(a, w, SECRET)
+  a.env.issecretvalue = function(v) return v == SECRET end
+  Recap(a, { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) })
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.auraMode, w.spirit, w.dead = nil, true, false
+  sim:Run(0.6)
+  w.dead, w.spirit = true, false
+  Recap(a, {})
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  check("unreadable then visible form keeps one immediate death", #a.deaths == 1
+    and a.deaths[1].data.killer == "FatalWolf")
+end
+
+do
+  local sim, a, _, d = PriestPair()
+  local w = { dead = true, spirit = false, auraMode = "secret" }
+  local SECRET = {}
+  World(a, w)
+  BindSpirit(a, w, SECRET)
+  a.env.issecretvalue = function(v) return v == SECRET end
+  local ready = false
+  a.env.C_DeathRecap = { GetRecapEvents = function()
+    if ready then return { Hit("FatalWolf", "Creature-0-1-0-0-1-0", sim:Wall(), 1) } end
+    return {}
+  end }
+  Event(d, "PLAYER_DEAD")
+  sim:Run(0.1)
+  w.auraMode, w.spirit = nil, true
+  ready = true
+  sim:Run(2)
+  check("unreadable then visible form keeps delayed hit", #a.deaths == 1
+    and a.deaths[1].data.killer == "FatalWolf")
 end
 
 -- One death event per life: duplicate PLAYER_DEAD must not republish.
