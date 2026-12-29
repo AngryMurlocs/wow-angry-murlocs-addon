@@ -25,9 +25,22 @@ Ergebnis je Punkt notieren: OK / Fehler + `/am diag show`-Auszug.
 
 - [ ] Wanted-Spieler anvisieren: Sichtung erscheint bei anderen mit Zone und Melder.
 - [ ] Innerhalb ~60 s: Liste/Tooltip „frisch“ (+); nach 1–5 Min „aktuell“; nach 5+ Min „veraltet“ (*). Panel offen lassen — Markierung wechselt ohne Reload.
-- [ ] Weltkarte: Gilden-Pin voll sichtbar; nach ~45 s ohne Update blasser; bei 60 s weg.
+- [ ] Weltkarte: Gilden-Pin bleibt voll sichtbar, auch nach mehr als 60 s ohne Update. Tooltip: „Letzter Ping …“.
 - [ ] Zwei Pins auf demselben Punkt: nebeneinander, Reihenfolge bleibt nach einem Update gleich. Drei als Dreieck, vier als Raster. Eine Reihe von Spielern entlang einer Straße bleibt auf den echten Positionen.
 - [ ] Karte zoomen: die Gruppe bleibt zusammen und die Pins überdecken sich nicht neu. Hover hebt den Pin und zeigt die Frische-Zeile.
+
+## Letzter Gildenping auf der Weltkarte (Unreleased)
+
+Zwei Forever-Clients A/B, gleiche Gilde, Addon mit diesem Stand. Ingame-Prüfung offen.
+
+- [ ] A teilt Position, B öffnet die Weltkarte: Pin von A sichtbar, voll deckend.
+- [ ] A bleibt stehen oder sendet nichts Neues: nach mehr als 60 s bleibt der Pin. Tooltip zeigt „Letzter Ping …“.
+- [ ] A wechselt die Zone: Pin springt auf den neuen Ort.
+- [ ] A geht offline: Pin bei B verschwindet.
+- [ ] A schaltet **Meine Position teilen** aus: Pin bei B verschwindet, ohne eine Minute zu warten.
+- [ ] A schaltet Teilen wieder ein: Pin kommt mit der neuen Position zurück.
+- [ ] `/reload` bei B: fremde Pins sind weg, bis wieder ein Ping kommt.
+- [ ] Wanted-Sichtungs-Pins verblassen weiter nach ihren eigenen Zeiten.
 
 ## Wanted-Sichtungs-Pins auf der Weltkarte (Unreleased)
 

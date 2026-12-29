@@ -579,7 +579,8 @@ local function DispatchParsed(tag, rest, sender)
     return
   end
   if tag == "POS" then
-    local parts = U.Split(rest, "|")
+    -- Keep empty zone so later fields do not shift.
+    local parts = U.SplitKeepEmpty(rest, "|")
     local mapId = tonumber(parts[1])
     local x = tonumber(parts[2])
     local y = tonumber(parts[3])
@@ -590,8 +591,11 @@ local function DispatchParsed(tag, rest, sender)
     local level = tonumber(parts[7]) or 0
     if level < 1 then level = 1 end
     if level > U.MaxLevel() then level = U.MaxLevel() end
-    if not mapId or mapId < 1 or mapId > 99999 then return end
-    if not x or not y or x < 0 or x > 1 or y < 0 or y > 1 then return end
+    if not mapId or mapId ~= math.floor(mapId) or mapId < 1 or mapId > 99999 then return end
+    if not x or not y then return end
+    if x ~= x or y ~= y then return end
+    if x == math.huge or x == -math.huge or y == math.huge or y == -math.huge then return end
+    if x < 0 or x > 1 or y < 0 or y > 1 then return end
     if x == 0 and y == 0 then return end
     GR:SendMessage("POS_UPDATE", sender, {
       mapId = mapId,
@@ -603,6 +607,9 @@ local function DispatchParsed(tag, rest, sender)
       level = level,
       time = U.Now(),
     })
+  elseif tag == "POSOFF" then
+    -- Last-ping hide: only the wire sender may drop their own pin. No coords.
+    GR:SendMessage("POS_OFF", sender)
   elseif tag == "PROF" then
     -- Keep payload separators (+ or legacy |); do not SanitizeText the whole rest
     local cleaned = tostring(rest or ""):gsub("[%c]", "")

@@ -1,5 +1,9 @@
 # AngryMurlocs Changelog
 
+## Unreleased
+
+- Guild map pins stay at the last known spot until that person moves, goes offline, or stops sharing. Hover shows how old the last ping is.
+
 ## 1.0.8
 
 - Priests no longer trigger a second death notification when Spirit of Redemption ends.

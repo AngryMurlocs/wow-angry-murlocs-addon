@@ -15,7 +15,7 @@ local GOLD_R, GOLD_G, GOLD_B = 1, 0.92, 0.12 -- brighter gold for contrast
 local DEFAULT_SIZE = 26
 local MIN_SIZE = 8
 local MAX_SIZE = 40
--- Match Positions.STALE: full alpha until FADE_START, then fade to FADE_MIN by STALE_SEC.
+-- Guild pins stay fully visible. Wanted sight pins keep their own fade.
 MapPins.STALE_SEC = 60
 MapPins.FADE_START_SEC = 45
 MapPins.FADE_MIN = 0.25
@@ -258,14 +258,11 @@ function MapPins.LayerLevels(count, canvasLevel, symbolStart)
   return levels, hover
 end
 
---- Pure fade curve for tests: 1 until FADE_START, linear down to FADE_MIN at STALE.
+--- Guild pins no longer fade with age. Kept for tests: always fully visible.
 function MapPins.FadeFactor(ageSec)
   ageSec = tonumber(ageSec) or 0
   if ageSec < 0 then ageSec = 0 end
-  if ageSec <= MapPins.FADE_START_SEC then return 1 end
-  if ageSec >= MapPins.STALE_SEC then return MapPins.FADE_MIN end
-  local t = (ageSec - MapPins.FADE_START_SEC) / (MapPins.STALE_SEC - MapPins.FADE_START_SEC)
-  return 1 - t * (1 - MapPins.FADE_MIN)
+  return 1
 end
 
 --- Wanted sight pin fade: full until FULL, linear to FADE_MIN at GONE, 0 at/after GONE.
@@ -293,18 +290,15 @@ local function ShowSightPins()
   return not GR.db.map or GR.db.map.showSightPins ~= false
 end
 
-local function PinFreshKey(ageSec)
-  if ageSec < MapPins.FADE_START_SEC then return "PIN_FRESH" end
-  if ageSec < MapPins.STALE_SEC then return "PIN_AGING" end
-  return "PIN_EXPIRING"
-end
-
 local function FormatPinAge(ageSec)
   ageSec = math.max(0, math.floor(ageSec or 0))
   if ageSec < 60 then
     return string.format(U.L("AGO"), ageSec)
   end
-  return string.format(U.L("AGO_MIN"), math.floor(ageSec / 60))
+  if ageSec < 3600 then
+    return string.format(U.L("AGO_MIN"), math.floor(ageSec / 60))
+  end
+  return string.format(U.L("AGO_HR"), math.floor(ageSec / 3600))
 end
 
 local function BindPinArt(pin, classFile, style)
@@ -443,7 +437,8 @@ local function AcquirePin()
       return
     end
     local r, g, b = U.ClassColor(d.classFile)
-    GameTooltip:AddLine(U.ShortName(self.member), r, g, b)
+    local shown = d.name or self.member
+    GameTooltip:AddLine(U.DisplayCharName(shown), r, g, b)
 
     local className = d.classFile or "?"
     if LOCALIZED_CLASS_NAMES_MALE and d.classFile and LOCALIZED_CLASS_NAMES_MALE[d.classFile] then
@@ -462,15 +457,7 @@ local function AcquirePin()
       GameTooltip:AddLine(U.L("DEAD"), 1, 0.2, 0.2)
     end
     local age = PinAge(d)
-    GameTooltip:AddLine(FormatPinAge(age), 0.6, 0.6, 0.6)
-    local freshen = PinFreshKey(age)
-    local fr, fg, fb = 0.4, 1.0, 0.5
-    if freshen == "PIN_AGING" then
-      fr, fg, fb = 1.0, 0.85, 0.4
-    elseif freshen == "PIN_EXPIRING" then
-      fr, fg, fb = 1.0, 0.45, 0.25
-    end
-    GameTooltip:AddLine(U.L(freshen), fr, fg, fb)
+    GameTooltip:AddLine(string.format(U.L("PIN_LAST"), FormatPinAge(age)), 0.6, 0.6, 0.6)
     GameTooltip:Show()
   end)
   pin:SetScript("OnLeave", function(self)
