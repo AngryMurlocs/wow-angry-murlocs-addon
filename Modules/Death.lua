@@ -19,6 +19,13 @@ local deathSerial = 0
 local npcEnabledWall, npcLastDeathWall, npcDeathBoundary, npcDeathHint
 local npcDeathActive = false
 local deathCycleActive = false
+-- Priest Spirit of Redemption (27827): session-only cycle markers, never saved.
+local SPIRIT_OF_REDEMPTION = 27827
+local spiritSeen = false
+local formAbsentAfterSpirit = false
+local unclearFormDeadObserved = false
+local postFormDeadConfirmed = false
+local lastSpiritForm = nil
 local NPC_RECAP_LEAD = 15
 local RECAP_CLOCK_SKEW = 2
 local layoutEdit = false
@@ -28,7 +35,7 @@ local previewGen = 0
 -- Session death stamps for Nerglish "repeat death" (15 min window).
 local recentDeaths = {}
 -- PollFalling is defined before Plain; assign bodies after cancel/clear helpers.
-local ReadPlayerDeadOrGhost, ResetConfirmedDeathCycle
+local ReadPlayerDeadOrGhost, ResetConfirmedDeathCycle, ObserveDeathCycleState, ConfirmedLiving
 
 -- Wire / attribution spellKind codes (not locale keys). RAW = use legacy spell text.
 local SPELLKIND_LOCALE = {
@@ -563,11 +570,18 @@ local function OnMirrorTimerStop(timer)
 end
 
 local function PollFalling()
-  local deadOrGhost = ReadPlayerDeadOrGhost()
-  if deadOrGhost == nil then return end
-  if deadOrGhost then return end
   if deathCycleActive then
-    ResetConfirmedDeathCycle()
+    if ConfirmedLiving() then
+      ResetConfirmedDeathCycle()
+    else
+      -- Held cycle: observe already ran; do not treat spirit false as alive
+      -- and do not collect new fall hints for this death.
+      return
+    end
+  else
+    local deadOrGhost = ReadPlayerDeadOrGhost()
+    if deadOrGhost == nil then return end
+    if deadOrGhost then return end
   end
   if IsFalling and IsFalling() then
     CacheEnvHint("ENV_FALL")
@@ -1481,9 +1495,98 @@ ReadPlayerDeadOrGhost = function()
   return nil
 end
 
+local function IsSecret(v)
+  return type(issecretvalue) == "function" and issecretvalue(v)
+end
+
+local function ReadPlayerIsPriest()
+  if type(UnitClass) ~= "function" then return false end
+  local ok, _, classFile = pcall(UnitClass, "player")
+  if not ok then return false end
+  if IsSecret(classFile) then return false end
+  classFile = Plain(classFile)
+  return classFile == "PRIEST"
+end
+
+-- Four distinct aura outcomes. C_UnitAuras is the namespace; the function lives on it.
+-- pcall result count includes the success flag: 1 = success with no payload,
+-- 2 = success with nil/aura or a failed call with an error message.
+local function PackPcall(...)
+  return select("#", ...), ...
+end
+
+local function ReadPriestSpiritForm()
+  if not ReadPlayerIsPriest() then return "not_priest" end
+  local ns = C_UnitAuras
+  if type(ns) ~= "table" or type(ns.GetPlayerAuraBySpellID) ~= "function" then
+    return "missing_api"
+  end
+  local n, ok, aura = PackPcall(pcall(ns.GetPlayerAuraBySpellID, SPIRIT_OF_REDEMPTION))
+  if not ok then return "failed_or_protected" end
+  if n < 2 then return "failed_or_protected" end
+  if IsSecret(aura) then return "failed_or_protected" end
+  if aura == nil then return "absent" end
+  if type(aura) ~= "table" then return "failed_or_protected" end
+  local spellId = aura.spellId
+  if spellId == nil then spellId = aura.spellID end
+  if IsSecret(spellId) then return "failed_or_protected" end
+  spellId = Plain(spellId)
+  if spellId == SPIRIT_OF_REDEMPTION then return "active" end
+  return "failed_or_protected"
+end
+
+local function ClearSpiritEndMarkers()
+  formAbsentAfterSpirit = false
+  unclearFormDeadObserved = false
+  postFormDeadConfirmed = false
+end
+
+ObserveDeathCycleState = function()
+  local life = ReadPlayerDeadOrGhost()
+  local form = ReadPriestSpiritForm()
+  lastSpiritForm = form
+  if not deathCycleActive then return life, form end
+  if form == "active" then
+    spiritSeen = true
+    -- A fresh active form must not inherit stale form-end markers.
+    ClearSpiritEndMarkers()
+  elseif spiritSeen and form == "absent" then
+    formAbsentAfterSpirit = true
+  end
+  if spiritSeen and life == true then
+    if form == "active" then
+      -- true while the form is still active does not confirm form end
+    elseif formAbsentAfterSpirit and form == "absent" then
+      postFormDeadConfirmed = true
+    elseif form ~= "absent" then
+      unclearFormDeadObserved = true
+    end
+  end
+  return life, form
+end
+
+ConfirmedLiving = function()
+  local life, form = ObserveDeathCycleState()
+  if form == "not_priest" or not deathCycleActive then
+    return life == false
+  end
+  -- 1. Hold while dead/ghost, unreadable life, or form currently proven active.
+  if life ~= false or form == "active" then return false end
+  -- 2. After confirmed form end, readable false unlocks even if the aura
+  -- query is now missing, failed, or protected.
+  if postFormDeadConfirmed then return true end
+  -- 3. Unconfirmed transition.
+  if spiritSeen then return false end
+  -- Never saw the form: missing evidence falls back to the old living check.
+  return true
+end
+
 ResetConfirmedDeathCycle = function()
   deathCycleActive = false
   npcDeathActive, npcDeathBoundary, npcDeathHint = false, nil, nil
+  spiritSeen, formAbsentAfterSpirit = false, false
+  unclearFormDeadObserved, postFormDeadConfirmed = false, false
+  lastSpiritForm = nil
   CancelPendingDeath()
   ClearDeathEvidence()
 end
@@ -1528,8 +1631,13 @@ local function OverlayFromLateRecap(scoreInfo, recapInfo)
 end
 
 local function QueueLocalDeath()
-  if deathCycleActive then return end
+  if deathCycleActive then
+    -- Repeat PLAYER_DEAD: observe form end / dead status, then ignore.
+    ObserveDeathCycleState()
+    return
+  end
   deathCycleActive = true
+  ObserveDeathCycleState()
   CancelPendingDeath()
   local serial = deathSerial
   local snapshot = CaptureDeathContext()
@@ -1552,7 +1660,7 @@ local function QueueLocalDeath()
   local function TryResolve()
     resolveTimer = nil
     if serial ~= deathSerial or not Death.enabled then return end
-    if attempt > 0 and ReadPlayerDeadOrGhost() == false then
+    if attempt > 0 and ConfirmedLiving() then
       ResetConfirmedDeathCycle()
       return
     end
@@ -1776,9 +1884,9 @@ function Death:OnEnable()
     elseif event == "UNIT_FLAGS" then
       if ... == "player" then NoteCharm() end
     elseif event == "PLAYER_ALIVE" or event == "PLAYER_UNGHOST" then
-      -- Only a confirmed living player ends the death cycle. Ghost release and
-      -- unreadable Dead/Ghost values must keep pending work and the claim.
-      if ReadPlayerDeadOrGhost() == false then
+      -- Only a confirmed living player ends the death cycle. Ghost release,
+      -- spirit form, and unreadable Dead/Ghost values keep pending work.
+      if ConfirmedLiving() then
         ResetConfirmedDeathCycle()
       end
     elseif event == "MIRROR_TIMER_START" then
@@ -1801,11 +1909,20 @@ function Death:OnEnable()
     fallTicker = C_Timer.NewTicker(0.5, PollFalling)
   end
 
-  local life = ReadPlayerDeadOrGhost()
-  if life == false then
-    ResetConfirmedDeathCycle()
-  elseif life == true then
-    deathCycleActive = true
+  if deathCycleActive then
+    -- Disable kept the claim. Re-enable must observe form/life before unlocking.
+    if ConfirmedLiving() then
+      ResetConfirmedDeathCycle()
+    end
+  else
+    local life = ReadPlayerDeadOrGhost()
+    local form = ReadPriestSpiritForm()
+    if life == true or form == "active" then
+      deathCycleActive = true
+      ObserveDeathCycleState()
+    elseif life == false then
+      ResetConfirmedDeathCycle()
+    end
   end
 
   GR:BindMessage(self, "DIAG_CHANGED", function(_, on)

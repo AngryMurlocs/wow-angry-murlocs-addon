@@ -1,5 +1,9 @@
 # AngryMurlocs Changelog
 
+## Unreleased
+
+- Priests no longer trigger a second death notification when Spirit of Redemption ends.
+
 ## 1.0.7
 
 - Death toast can show a readable boss or spell name even when the killer is unclear
