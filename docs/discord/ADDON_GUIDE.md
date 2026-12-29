@@ -16,6 +16,8 @@
 
 **Grenze (0.11.22):** In **Schlachtfeldern und Arenen** gibt es **keine** Gilden-Todesmeldung (Toast/Feed). Wanted hat solche Tode schon vorher nie gezählt. Duell-Tode zählen weiter nicht für Wanted.
 
+**1.0.8:** Stirbt ein Priester und läuft danach **Geist der Erlösung** aus, bleibt es bei **einer** Gilden-Todesmeldung mit der ursprünglichen Ursache. Nach einer echten Wiederbelebung wird ein neuer Tod wieder gemeldet.
+
 **Wo steuern:** `/am` → Einstellungen → Freigaben → **Gilden-Tode teilen** (steuert auch Wanted-Meldungen).
 
 **Login (0.11.26):** Wanted und Berufe bleiben nach dem Einloggen sichtbar, auch wenn der Realmname kurz fehlt. Kurz warten, falls die Listen erst nach ein paar Sekunden nachziehen.

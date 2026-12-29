@@ -1,6 +1,6 @@
 # AngryMurlocs Changelog
 
-## Unreleased
+## 1.0.8
 
 - Priests no longer trigger a second death notification when Spirit of Redemption ends.
 
