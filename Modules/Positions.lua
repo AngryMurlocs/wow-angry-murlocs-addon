@@ -6,17 +6,58 @@ local Positions = GR:NewModule("Positions")
 
 local MOVE_DELTA = 0.005
 local HEARTBEAT = 25
-local STALE = 60
 local TICK_MOVING = 2.5
+local POSOFF_MAX = 3
+local POSOFF_DELAY = 1
 
+-- cache keys are original player names. byChar maps CharKey -> cache key.
 local cache = {}
+local byChar = {}
 local lastSent = { mapId = nil, x = nil, y = nil, t = 0 }
 local ticker = nil
 local movingTicker = nil
 local cachedZoneMapId = nil
+local offAttempt = nil
+local offGen = 0
 
 local function InvalidateZoneMapCache()
   cachedZoneMapId = nil
+end
+
+local function FindCacheKey(name)
+  if type(name) ~= "string" or name == "" then return nil end
+  if cache[name] then return name end
+  local id = U.CharKey and U.CharKey(name)
+  if id and byChar[id] and cache[byChar[id]] then
+    return byChar[id]
+  end
+  local resolved = U.ResolveKeyedName and U.ResolveKeyedName(cache, name) or name
+  if cache[resolved] then return resolved end
+  return nil
+end
+
+local function RememberKey(name)
+  local id = U.CharKey and U.CharKey(name)
+  if id then byChar[id] = name end
+end
+
+local function ForgetKey(name)
+  local id = U.CharKey and U.CharKey(name)
+  if id and byChar[id] == name then byChar[id] = nil end
+  if id then
+    for k, v in pairs(byChar) do
+      if v == name then byChar[k] = nil end
+    end
+  end
+end
+
+local function RemoveEntry(name)
+  local key = FindCacheKey(name)
+  if not key or not cache[key] then return false end
+  cache[key] = nil
+  ForgetKey(key)
+  GR:SendMessage("POS_REMOVED", key)
+  return true
 end
 
 function Positions:GetCache()
@@ -24,18 +65,8 @@ function Positions:GetCache()
 end
 
 function Positions:Get(name)
-  return cache[name]
-end
-
-local function ClearStale()
-  if not next(cache) then return end
-  local now = U.Now()
-  for name, data in pairs(cache) do
-    if now - (data.time or 0) > STALE then
-      cache[name] = nil
-      GR:SendMessage("POS_REMOVED", name)
-    end
-  end
+  local key = FindCacheKey(name)
+  return key and cache[key] or nil
 end
 
 local function SharingPosition()
@@ -52,13 +83,11 @@ end
 
 local function EnsureHeartbeat()
   if ticker then return end
-  if not SharingPosition() and not next(cache) then return end
+  if not SharingPosition() then return end
   ticker = C_Timer.NewTicker(HEARTBEAT, function()
     if SharingPosition() then
       Positions:Broadcast(false)
-    end
-    ClearStale()
-    if not SharingPosition() and not next(cache) then
+    else
       StopHeartbeat()
     end
   end)
@@ -236,6 +265,119 @@ local function ResumeAfterSuppress()
   end
 end
 
+local function AttemptStillValid(attempt)
+  if not attempt or attempt.obsolete then return false end
+  if offAttempt ~= attempt then return false end
+  if GR.db and GR.db.privacy and GR.db.privacy.sharePosition then return false end
+  if not IsInGuild or not IsInGuild() then return false end
+  local scope = U.GuildScopeKey and U.GuildScopeKey()
+  if not scope or scope ~= attempt.scopeKey then return false end
+  local epoch = Comm.GuildEpoch and Comm:GuildEpoch() or 0
+  if epoch ~= attempt.epoch then return false end
+  return true
+end
+
+local TrySendPosOff
+
+local function SchedulePosOffRetry(attempt)
+  if not AttemptStillValid(attempt) then return end
+  if attempt.tries >= POSOFF_MAX then
+    if offAttempt == attempt then offAttempt = nil end
+    return
+  end
+  if attempt.timer then return end
+  attempt.timer = C_Timer.After(POSOFF_DELAY, function()
+    if attempt.timer then attempt.timer = nil end
+    TrySendPosOff(attempt)
+  end)
+end
+
+TrySendPosOff = function(attempt)
+  if not AttemptStillValid(attempt) then return end
+  if attempt.tries >= POSOFF_MAX then
+    if offAttempt == attempt then offAttempt = nil end
+    return
+  end
+  attempt.tries = attempt.tries + 1
+  local opId = "posoff-" .. tostring(attempt.gen) .. "-" .. tostring(attempt.tries)
+  attempt.opId = opId
+  local acked = false
+  local ok = Comm:Send("POSOFF", "ctrl", "posoff", {
+    operationId = opId,
+    scopeKey = attempt.scopeKey,
+    onAck = function(success)
+      acked = true
+      if not AttemptStillValid(attempt) or attempt.opId ~= opId then return end
+      if success then
+        if offAttempt == attempt then offAttempt = nil end
+        return
+      end
+      SchedulePosOffRetry(attempt)
+    end,
+  })
+  if acked then return end
+  if not ok then
+    SchedulePosOffRetry(attempt)
+  end
+end
+
+local function AbortPosOff()
+  local attempt = offAttempt
+  if not attempt then return end
+  attempt.obsolete = true
+  if attempt.timer then
+    if attempt.timer.Cancel then attempt.timer:Cancel() end
+    attempt.timer = nil
+  end
+  if attempt.opId and Comm.PurgeByOperation then
+    Comm:PurgeByOperation(attempt.opId)
+  end
+  if offAttempt == attempt then offAttempt = nil end
+end
+
+local function StartPosOff()
+  AbortPosOff()
+  if not IsInGuild or not IsInGuild() then return end
+  local scope = U.GuildScopeKey and U.GuildScopeKey()
+  if not scope then return end
+  offGen = offGen + 1
+  local attempt = {
+    gen = offGen,
+    tries = 0,
+    opId = nil,
+    scopeKey = scope,
+    epoch = Comm.GuildEpoch and Comm:GuildEpoch() or 0,
+    obsolete = false,
+    timer = nil,
+  }
+  offAttempt = attempt
+  TrySendPosOff(attempt)
+end
+
+local function PruneFromRoster()
+  local roster = GR.GuildRoster
+  if not roster or not roster.Refresh then return end
+  local snap = roster.Refresh()
+  if not snap or not snap.fresh or not snap.complete then return end
+  local doomed = {}
+  for name, data in pairs(cache) do
+    local id = U.CharKey and U.CharKey((data and data.name) or name)
+    local row = id and snap.byKey and snap.byKey[id]
+    if not row or row.online == false then
+      doomed[#doomed + 1] = name
+    end
+  end
+  for i = 1, #doomed do
+    RemoveEntry(doomed[i])
+  end
+end
+
+local function RequestRoster()
+  if C_GuildInfo and type(C_GuildInfo.GuildRoster) == "function" then
+    pcall(C_GuildInfo.GuildRoster)
+  end
+end
+
 function Positions:OnEnable()
   if self.enabled then return end
   self.enabled = true
@@ -243,14 +385,26 @@ function Positions:OnEnable()
   GR:BindMessage(self, "POS_UPDATE", function(_, sender, data)
     -- Never cache own position (map shows player arrow only)
     if not sender or U.IsSelfName(sender) then return end
-    cache[sender] = data
-    EnsureHeartbeat()
-    GR:SendMessage("POS_CACHE_CHANGED", sender, data)
+    if type(data) ~= "table" then return end
+    local key = FindCacheKey(sender) or sender
+    data.name = (cache[key] and cache[key].name) or sender
+    cache[key] = data
+    RememberKey(key)
+    local id = U.CharKey and U.CharKey(sender)
+    if id then byChar[id] = key end
+    GR:SendMessage("POS_CACHE_CHANGED", key, data)
+  end)
+
+  GR:BindMessage(self, "POS_OFF", function(_, sender)
+    if not sender or U.IsSelfName(sender) then return end
+    RemoveEntry(sender)
   end)
 
   -- AngryMurlocs.lua sends GUILD_UPDATE only when the guild really changes.
   GR:BindMessage(self, "GUILD_UPDATE", function()
+    AbortPosOff()
     wipe(cache)
+    wipe(byChar)
     StopMovingTicker()
     if SharingPosition() then
       EnsureHeartbeat()
@@ -263,11 +417,13 @@ function Positions:OnEnable()
 
   GR:BindMessage(self, "SHARE_POS_CHANGED", function()
     if SharingPosition() then
+      AbortPosOff()
       EnsureHeartbeat()
       Positions:Broadcast(true)
     else
       StopMovingTicker()
-      if not next(cache) then StopHeartbeat() end
+      StopHeartbeat()
+      StartPosOff()
     end
   end)
 
@@ -281,7 +437,13 @@ function Positions:OnEnable()
   U.SafeRegisterEvent(f, "PLAYER_UNGHOST")
   U.SafeRegisterEvent(f, "PLAYER_REGEN_DISABLED")
   U.SafeRegisterEvent(f, "PLAYER_REGEN_ENABLED")
+  U.SafeRegisterEvent(f, "GUILD_ROSTER_UPDATE")
   f:SetScript("OnEvent", function(_, event)
+    if event == "GUILD_ROSTER_UPDATE" then
+      PruneFromRoster()
+      return
+    end
+
     if event == "PLAYER_REGEN_DISABLED" then
       if ShouldSuppressPos() then
         StopMovingTicker()
@@ -323,6 +485,7 @@ function Positions:OnEnable()
   end)
 
   EnsureHeartbeat()
+  RequestRoster()
 
   C_Timer.After(3, function()
     if not Positions.enabled then return end
@@ -336,6 +499,7 @@ end
 function Positions:OnDisable()
   if not self.enabled then return end
   self.enabled = false
+  AbortPosOff()
   GR:UnbindMessages(self)
   GR:ReleaseEventFrame(self._eventFrame)
   self._eventFrame = nil
