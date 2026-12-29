@@ -20,7 +20,7 @@ Die meisten Funktionen leben vom Austausch mit der Gilde. Je mehr Gildenmitglied
 
 ### Gilde auf der Karte
 - Gildenmitglieder erscheinen auf der Weltkarte als Murlocs in ihrer Klassenfarbe. Zur Wahl stehen Murloc-Köpfe, Ganzkörper oder Ringe, und die Größe ist einstellbar.
-- Die Positionen werden alle paar Sekunden aktualisiert. Ohne neue Daten verblasst ein Pin langsam und verschwindet nach einer Minute.
+- Die Positionen werden alle paar Sekunden aktualisiert. Ohne neue Daten bleibt der Pin am letzten Ort, solange die Person online ist und teilt. Überfahren zeigt, wie alt der letzte Ping ist.
 - Stehen mehrere Spieler am selben Ort, rücken ihre Pins auseinander, statt sich zu verdecken.
 - Die Pins liegen hinter Quest-Symbolen, Kisten und Markierungen anderer Addons. Ein Pin, der frei liegt, bleibt anklickbar.
 
