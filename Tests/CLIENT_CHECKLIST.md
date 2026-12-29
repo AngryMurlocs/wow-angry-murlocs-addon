@@ -353,3 +353,14 @@ Voraussetzung: `shareWorkshop` an, Mengenauftrag mit Item-ID und Lieferweg.
 - [ ] Direkt nach dem Tod Geist freilassen: ausstehende Zuordnung darf nicht verloren gehen. Wiederbelebung und Addon-Deaktivierung beenden dagegen ausstehende Versuche.
 - [ ] Verzögert verfügbarer Recap: höchstens ein Todes-Toast/DEATH-Eintrag, mit Zone und Duell-/Instanzkontext vom Todeszeitpunkt.
 - [ ] Alte Recap-Daten vom vorherigen Tod dürfen keinen neuen Wanted-Eintrag erzeugen. Tatsächliche Zeitstempel und Recap-Reihenfolge mit Client-Build dokumentieren.
+
+## Priester: Geist der Erlösung (Unreleased)
+
+Zwei Gildenmitglieder, außerhalb von Schlachtfeld und Arena. Client-Build notieren: `/dump GetBuildInfo()` → ________
+
+Annahme bis zur Spielprüfung: Aura 27827 ist während der Form sichtbar; `UnitIsDeadOrGhost("player")` ist in der Form `false`. Offen, falls der Client etwas anderes zeigt: Form erst nach einem Lebensereignis sichtbar; Aura-API vor dem endgültigen Tod weg; Totstatus bei unlesbarer Aura und erst danach lesbar fehlende Form.
+
+- [ ] Priester mit diesem Addon, Todesfreigabe an, stirbt durch einen bekannten Gegner, nutzt Geist der Erlösung und lässt die Form auslaufen.
+- [ ] Beobachter nach Kampfende, Warteschlange leer: **ein** Toast mit ursprünglicher Ursache, **ein** Ton wenn Sound an, **ein** Eintrag im Aktivitätsverlauf.
+- [ ] Danach wiederbeleben und erneut sterben. Der zweite echte Tod muss sichtbar sein.
+- [ ] Optional `/dump C_UnitAuras.GetPlayerAuraBySpellID(27827)`, `/dump UnitIsDeadOrGhost("player")`, `/dump GetShapeshiftFormID()` lebend, in der Form und nach Formende. Keine Secret-Werte ausgeben.
