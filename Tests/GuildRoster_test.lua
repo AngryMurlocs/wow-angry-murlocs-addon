@@ -43,6 +43,65 @@ do
   check("in guild Alice is member", R.IsMember("Alice-Realm"))
   check("in guild outsider is not member", not R.IsMember("Ganker"))
   check("CharKey lookup", U.CharKey("Alice-Realm") and snap and snap.byKey[U.CharKey("Alice-Realm")] ~= nil)
+  check("fresh complete walk", snap and snap.fresh == true and snap.complete == true)
+  check("missing online stays unknown", snap.byKey[U.CharKey("Alice-Realm")].online == nil)
+end
+
+do
+  local online = { ["Alice-Realm"] = true, ["Bob-Realm"] = false }
+  local R, U = LoadRoster({
+    IsInGuild = function() return true end,
+    GetGuildInfo = ForeverGetGuildInfo("Angry Murlocs"),
+    GetNumGuildMembers = function() return 2 end,
+    GetGuildRosterInfo = function(i)
+      local names = { "Alice-Realm", "Bob-Realm" }
+      return names[i], nil, i, 60, nil, nil, nil, nil, online[names[i]]
+    end,
+  })
+  local snap = R.Refresh()
+  check("explicit online true", snap.byKey[U.CharKey("Alice-Realm")].online == true)
+  check("explicit online false kept", snap.byKey[U.CharKey("Bob-Realm")].online == false)
+  online["Bob-Realm"] = true
+  local snap2, changed = R.Refresh()
+  check("online flip marks changed", changed == true)
+  check("online flip stored", snap2.byKey[U.CharKey("Bob-Realm")].online == true)
+end
+
+do
+  local n = 2
+  local R = LoadRoster({
+    IsInGuild = function() return true end,
+    GetGuildInfo = ForeverGetGuildInfo("Angry Murlocs"),
+    GetNumGuildMembers = function() return n end,
+    GetGuildRosterInfo = function(i)
+      local names = { "Alice-Realm", "Bob-Realm" }
+      return names[i], nil, i, 60, nil, nil, nil, nil, true
+    end,
+  })
+  local snap = R.Refresh()
+  check("full snap ready before empty", snap.ready == true and snap.fresh == true)
+  n = 0
+  local reused, changed = R.Refresh()
+  check("empty reuse keeps ready", reused.ready == true)
+  check("empty reuse not fresh", reused.fresh == false)
+  check("empty reuse not changed", changed == false)
+  check("empty reuse keeps members", reused.n == 2)
+end
+
+do
+  local R = LoadRoster({
+    IsInGuild = function() return true end,
+    GetGuildInfo = ForeverGetGuildInfo("Angry Murlocs"),
+    GetNumGuildMembers = function() return 2 end,
+    GetGuildRosterInfo = function(i)
+      if i == 2 then return nil end
+      return "Alice-Realm", nil, 1, 60, nil, nil, nil, nil, true
+    end,
+  })
+  local snap = R.Refresh()
+  check("unreadable row still ready", snap.ready == true)
+  check("unreadable row not complete", snap.complete == false)
+  check("unreadable row fresh walk", snap.fresh == true)
 end
 
 do

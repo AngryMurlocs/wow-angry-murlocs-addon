@@ -16,13 +16,12 @@ local function check(name, cond, extra)
   if cond then print("OK  " .. name) else fails = fails + 1 print("FAIL " .. name .. (extra and (" " .. tostring(extra)) or "")) end
 end
 
-check("full at 0", M.FadeFactor(0) == 1)
-check("full at 45", M.FadeFactor(45) == 1)
-check("between at 52.5", math.abs(M.FadeFactor(52.5) - (1 + M.FADE_MIN) / 2) < 0.001, M.FadeFactor(52.5))
-check("min at 60", M.FadeFactor(60) == M.FADE_MIN)
-check("min past 60", M.FadeFactor(90) == M.FADE_MIN)
+check("guild pin full at 0", M.FadeFactor(0) == 1)
+check("guild pin full at 45", M.FadeFactor(45) == 1)
+check("guild pin full at 60", M.FadeFactor(60) == 1)
+check("guild pin full past 60", M.FadeFactor(90) == 1)
+check("guild pin full at 120", M.FadeFactor(120) == 1)
 check("negative age full", M.FadeFactor(-5) == 1)
-check("constants", M.STALE_SEC == 60 and M.FADE_START_SEC == 45 and M.FADE_MIN == 0.25)
 
 check("sight full at 1799", M.SightPinFadeFactor(1799) == 1)
 check("sight full at 1800", M.SightPinFadeFactor(1800) == 1)
