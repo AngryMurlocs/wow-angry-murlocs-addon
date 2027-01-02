@@ -13,6 +13,12 @@ local POSOFF_DELAY = 1
 -- cache keys are original player names. byChar maps CharKey -> cache key.
 local cache = {}
 local byChar = {}
+-- Members whose version tells when they stop sharing (POSOFF). 1.0.8 does not, so
+-- its positions go after STALE seconds without news.
+local saysOff = {}
+local STALE = 60
+local ROSTER_EVERY = 120
+local cleaner = nil
 local lastSent = { mapId = nil, x = nil, y = nil, t = 0 }
 local ticker = nil
 local movingTicker = nil
@@ -378,9 +384,34 @@ local function RequestRoster()
   end
 end
 
+-- Runs only while there are positions of others.
+local function KeepClean()
+  if cleaner then return end
+  local asked = U.Now()
+  cleaner = C_Timer.NewTicker(20, function()
+    local now, old = U.Now(), {}
+    for name, data in pairs(cache) do
+      if now - (data.time or 0) > STALE and not saysOff[U.CharKey(data.name or name) or ""] then old[#old + 1] = name end
+    end
+    for _, name in ipairs(old) do RemoveEntry(name) end
+    if not next(cache) then
+      cleaner:Cancel()
+      cleaner = nil
+    elseif now - asked >= ROSTER_EVERY then
+      asked = now
+      RequestRoster() -- who went offline
+    end
+  end)
+end
+
 function Positions:OnEnable()
   if self.enabled then return end
   self.enabled = true
+
+  GR:BindMessage(self, "PEER_IS_V2", function(_, sender)
+    local id = sender and U.CharKey(sender)
+    if id then saysOff[id] = true end
+  end)
 
   GR:BindMessage(self, "POS_UPDATE", function(_, sender, data)
     -- Never cache own position (map shows player arrow only)
@@ -392,6 +423,7 @@ function Positions:OnEnable()
     RememberKey(key)
     local id = U.CharKey and U.CharKey(sender)
     if id then byChar[id] = key end
+    KeepClean()
     GR:SendMessage("POS_CACHE_CHANGED", key, data)
   end)
 
@@ -505,4 +537,5 @@ function Positions:OnDisable()
   self._eventFrame = nil
   StopMovingTicker()
   StopHeartbeat()
+  if cleaner then cleaner:Cancel() cleaner = nil end
 end

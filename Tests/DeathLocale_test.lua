@@ -54,8 +54,8 @@ end
 local function Pair(seed)
   local sim = Sim.New(seed or 900)
   local files = {
-    "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/WantedPanel.lua",
-    "Modules/Death.lua", "Modules/UI.lua",
+    "Modules/Wanted.lua", "Modules/WantedSync.lua",
+    "Modules/Death.lua", "Modules/Feed.lua",
   }
   local a = sim:AddClient("Alice", {
     extraFiles = files,
@@ -79,14 +79,12 @@ local function Pair(seed)
     end)
     local d = c.GR:GetModule("Death")
     if d and d.ResetSeenForTest then d.ResetSeenForTest() end
-    local ui = c.GR:GetModule("UI")
-    if ui and ui.ResetActivityForTest then ui.ResetActivityForTest() end
   end
   return sim, a, b
 end
 
 local function Death(c) return c.GR:GetModule("Death") end
-local function UI(c) return c.GR:GetModule("UI") end
+local function Feed(c) return c.GR:GetModule("Feed"):Store() end
 
 -- SpellKind locale keys all present (dynamic map)
 do
@@ -179,22 +177,17 @@ end
 do
   local sim, a, b = Pair(906)
   Death(b).ResetSeenForTest()
-  UI(b).ResetActivityForTest()
   local victim = "Alice-Realm"
   local id = "evt1"
   check("toast claim 1", Death(b).TryClaimToast(victim, id) == true)
   check("toast claim 2 blocked", Death(b).TryClaimToast(victim, id) == false)
-  check("feed claim independent", Death(b).TryClaimFeed(victim, id) == true)
-  check("feed claim 2 blocked", Death(b).TryClaimFeed(victim, id) == false)
   check("A9 other victim same id toast", Death(b).TryClaimToast("Other-Realm", id) == true)
-  check("A9 other victim same id feed", Death(b).TryClaimFeed("Other-Realm", id) == true)
 end
 
 -- A10 toasts disabled: no toast claim; feed still once
 do
   local sim, a, b = Pair(907)
   Death(b).ResetSeenForTest()
-  UI(b).ResetActivityForTest()
   b.GR.db.death = b.GR.db.death or {}
   b.GR.db.death.showToasts = false
   b.GR:SendMessage("DEATH_UPDATE", "Alice-Realm", {
@@ -202,16 +195,14 @@ do
     eventId = "off1", zone = "Z",
   })
   check("A10 no toast when disabled", #b.toasts == 0)
-  UI(b).PushActivityForTest({ kind = "death", player = "Alice-Realm", eventId = "off1", at = 100 })
-  UI(b).PushActivityForTest({ kind = "death", player = "Alice-Realm", eventId = "off1", at = 100 })
-  check("A10 one feed row", #UI(b).ActivityForTest() == 1)
+  check("A10 one feed row", #Feed(b) == 1)
 end
 
 -- A11: toast seen while queued blocks duplicate (claim at enqueue)
 do
   local sim, a, b = Pair(908)
   Death(b).ResetSeenForTest()
-  b.GR.db.death.showToasts = true
+  b.GR.db.death = { showToasts = true }
   -- Restore real Enqueue that claims via ShowDeathToast path
   local realEnqueue = nil
   b.toasts = {}
@@ -225,22 +216,6 @@ do
     eventId = "longq", zone = "Z",
   })
   check("A11 duplicate blocked while queued", #b.toasts == 1)
-end
-
--- A13: same player same second different eventIds → two feed rows
-do
-  local sim, a, b = Pair(909)
-  Death(b).ResetSeenForTest()
-  UI(b).ResetActivityForTest()
-  local at = 42
-  UI(b).PushActivityForTest({ kind = "death", player = "Alice-Realm", eventId = "e1", at = at })
-  UI(b).PushActivityForTest({ kind = "death", player = "Alice-Realm", eventId = "e2", at = at })
-  check("A13 two feed rows different ids", #UI(b).ActivityForTest() == 2)
-  -- legacy without id still ActivitySame-collapses
-  UI(b).ResetActivityForTest()
-  UI(b).PushActivityForTest({ kind = "death", player = "Alice-Realm", at = at })
-  UI(b).PushActivityForTest({ kind = "death", player = "Alice-Realm", at = at })
-  check("A2 legacy ActivitySame collapses", #UI(b).ActivityForTest() == 1)
 end
 
 -- eventId reused across Broadcast without Queue (mint once per call is ok);
@@ -263,13 +238,12 @@ end
 
 do
   local _, _, b = Pair(911)
-  UI(b).ResetActivityForTest()
   b.GR:SendMessage("DEATH_UPDATE", "Bob-Realm", { eventId = "self-d", cause = "mob", killer = "Wolf" })
   b.GR:SendMessage("LVL_UPDATE", "Bob-Realm", 40)
-  check("own death and level stay out of the feed", #UI(b).ActivityForTest() == 0, #UI(b).ActivityForTest())
+  check("own death and level stay out of the feed", #Feed(b) == 0, #Feed(b))
   b.GR:SendMessage("DEATH_UPDATE", "Alice-Realm", { eventId = "other-d", cause = "mob", killer = "Wolf", zone = "Z" })
   b.GR:SendMessage("LVL_UPDATE", "Alice-Realm", 41)
-  check("other death and level stay in the feed", #UI(b).ActivityForTest() == 2, #UI(b).ActivityForTest())
+  check("other death and level stay in the feed", #Feed(b) == 2, #Feed(b))
 end
 
 -- UTF-8 death fields + DisplayCharName (Forever surnames)
@@ -358,9 +332,7 @@ local function ToastMiddle(body)
 end
 local function ToastBody(death, item)
   item = item or {}
-  if death.FormatToastBody then return death.FormatToastBody(item) end
-  local attack = death.ResolveAttackLine(item.cause, item.spellKind, item.spellId, item.spell)
-  return death.FormatDeathLine(item.victim, item.cause, item.killer, attack, item.zone, item.faction, item.pet)
+  return death.FormatToastBody(item)
 end
 local function RaidHit(name, guid, stamp)
   return {
@@ -390,7 +362,7 @@ do
   sim:Run(2)
   local item = b.toasts[1]
   local mid = item and ToastMiddle(ToastBody(Death(b), item))
-  check("locale case 2 german full name and ability", mid == "Raidboss [Feuerball]", mid)
+  check("locale case 2 german full name and ability", mid == "Raidboss (Feuerball)", mid)
   check("locale case 2 ShowDeathToast passes overlay", item and item.displayKind == "source"
     and item.displayName == "Raidboss", item and item.displayKind)
 end
@@ -430,8 +402,8 @@ do
   -- Other language direction: German sender, English receiver.
   local sim = Sim.New(923)
   local files = {
-    "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/WantedPanel.lua",
-    "Modules/Death.lua", "Modules/UI.lua",
+    "Modules/Wanted.lua", "Modules/WantedSync.lua",
+    "Modules/Death.lua", "Modules/Feed.lua",
   }
   local a = sim:AddClient("Alice", {
     extraFiles = files,
@@ -463,7 +435,7 @@ do
   sim:Run(2)
   local item = b.toasts[1]
   local mid = item and ToastMiddle(ToastBody(Death(b), item))
-  check("locale reverse case 1 english mob line", mid == "Mob: Raidboss [Fireball]", mid)
+  check("locale reverse case 1 english mob line", mid == "by Raidboss (Fireball)", mid)
 end
 do
   local sim, a, b = Pair(924)
@@ -487,11 +459,7 @@ do
   local death = Death(b)
   local body = item and ToastBody(death, item)
   local mid = body and ToastMiddle(body)
-  check("locale case 5 german mob line", mid == "Mob: Raidboss [Feuerball]", mid)
-  b.GR.db.death = b.GR.db.death or {}
-  b.GR.db.death.toastStyle = "classic"
-  local classic = body and StripToast(body):gsub("\n", " · ")
-  check("classic one-line keeps overlay text", classic and classic:find("Mob: Raidboss [Feuerball]", 1, true) ~= nil, classic)
+  check("locale case 5 german mob line", mid == "durch Raidboss (Feuerball)", mid)
 end
 
 print(string.format("DeathLocale: %d failures", fails))

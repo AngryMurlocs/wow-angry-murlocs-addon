@@ -1,5 +1,5 @@
--- Shared toast queue (pure logic + thin runtime drain).
--- Display frames stay in Death / LevelUp; they register a show(kind, item, done) handler.
+-- Queue of the notifications (pure logic + thin runtime drain).
+-- UI/Toast.lua shows them; it registers a show(item, done) handler per kind.
 local GR = AngryMurlocs or {}
 AngryMurlocs = GR
 local T = {}
@@ -7,36 +7,44 @@ GR.ToastQueue = T
 
 T.COOLDOWN_SEC = 1.5
 T.MAX = 20
+T.AFTER_COMBAT = 3 -- more than this waiting after a fight: the rest becomes one line
+local FIRST = { death = true, sight = true }
 
--- Pure: insert item into list. Death jumps ahead of pending level-ups.
--- Over max: drop oldest level-up first, else oldest entry.
+-- Pure: insert item into list. Deaths and sightings go before the rest.
+-- Over max: drop the oldest of the rest first, else the oldest entry.
+-- Returns the list and how many were dropped.
 function T.Push(items, item, max)
   items = items or {}
   max = max or T.MAX
   item = item or {}
-  if item.kind == "death" then
-    local at = #items + 1
+  local function FirstOther()
     for i = 1, #items do
-      if items[i].kind == "lvl" then
-        at = i
-        break
-      end
+      if not FIRST[items[i].kind] then return i end
     end
-    table.insert(items, at, item)
-  else
-    items[#items + 1] = item
   end
+  table.insert(items, FIRST[item.kind] and FirstOther() or #items + 1, item)
+  local dropped = 0
   while #items > max do
-    local drop = 1
-    for i = 1, #items do
-      if items[i].kind == "lvl" then
-        drop = i
-        break
-      end
-    end
-    table.remove(items, drop)
+    table.remove(items, FirstOther() or 1)
+    dropped = dropped + 1
   end
-  return items
+  return items, dropped
+end
+
+-- Pure: what stays of the messages that waited during a fight.
+function T.Shorten(items, dropped)
+  local out, n, rest = {}, 0, dropped or 0
+  for _, item in ipairs(items) do
+    if item.late then n = n + 1 end
+    if item.late and n > T.AFTER_COMBAT then
+      rest = rest + 1
+    else
+      item.late = nil
+      out[#out + 1] = item
+    end
+  end
+  if rest > 0 then out[#out + 1] = { kind = "more", n = rest } end
+  return out
 end
 
 function T.CanShow(state, now, inCombat, cooldown)
@@ -71,6 +79,18 @@ local function InCombat()
   return UnitAffectingCombat and UnitAffectingCombat("player")
 end
 
+-- Optional: in dungeons and raids everything waits as in a fight.
+function T.IsQuiet()
+  local cfg = GR.db and GR.db.toast
+  if type(cfg) ~= "table" or not cfg.quiet or not IsInInstance then return false end
+  local _, kind = IsInInstance()
+  return kind == "party" or kind == "raid"
+end
+
+local function Busy()
+  return T.IsQuiet() or InCombat()
+end
+
 local function Now()
   return (GetTime and GetTime()) or 0
 end
@@ -78,8 +98,8 @@ end
 local function Drain()
   drainPending = nil
   if state.paused then return end
-  if not T.CanShow(state, Now(), InCombat(), T.COOLDOWN_SEC) then
-    if state.showing == false and #(state.items) > 0 and not InCombat() and not state.paused then
+  if not T.CanShow(state, Now(), Busy(), T.COOLDOWN_SEC) then
+    if state.showing == false and #(state.items) > 0 and not Busy() and not state.paused then
       local wait = T.COOLDOWN_SEC - (Now() - (state.lastAt or 0))
       if wait > 0.05 and C_Timer and C_Timer.After then
         drainPending = true
@@ -106,7 +126,11 @@ end
 function T.Enqueue(item)
   if not item or not item.kind then return false end
   if not handlers[item.kind] then return false end
-  T.Push(state.items, item, T.MAX)
+  if item.kind == "sight" and T.IsQuiet() then return false end -- an hour later it warns of nobody
+  local late = Busy() and true or nil
+  item.late = late
+  local _, dropped = T.Push(state.items, item, T.MAX)
+  if late then state.dropped = (state.dropped or 0) + dropped end
   Drain()
   return true
 end
@@ -141,6 +165,9 @@ function T.FinishCurrent()
 end
 
 function T.OnCombatEnd()
+  if T.IsQuiet() then return end
+  state.items = T.Shorten(state.items, state.dropped)
+  state.dropped = nil
   Drain()
 end
 

@@ -35,7 +35,7 @@ local function Pair(opts)
   opts = opts or {}
   serial = serial + 1
   local sim = Sim.New(400 + serial)
-  local files = { "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/WantedPanel.lua", "Modules/Death.lua" }
+  local files = { "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/Death.lua" }
   local envA = { CreateFrame = Frame }
   if opts.env then for k, v in pairs(opts.env) do envA[k] = v end end
   local a = sim:AddClient("Alice", { extraFiles = files, env = envA })
@@ -75,9 +75,7 @@ local function ToastMiddle(body)
 end
 local function ToastBody(death, item)
   item = item or {}
-  if death.FormatToastBody then return death.FormatToastBody(item) end
-  local attack = death.ResolveAttackLine(item.cause, item.spellKind, item.spellId, item.spell)
-  return death.FormatDeathLine(item.victim, item.cause, item.killer, attack, item.zone, item.faction, item.pet)
+  return death.FormatToastBody(item)
 end
 local function RaidHit(name, guid, stamp, spellId)
   local hit = Hit(name, guid, stamp, 0)
@@ -357,13 +355,11 @@ do
   check("player flag without guid is a reliable player", info and info.cause == "player"
     and info.reliable and info.killer == "Ganker", info and info.killer)
   check("horde victim, hostile killer is Alliance", info and info.faction == "A", info and info.faction)
-  local line = d.FormatDeathLine("Bob", info.cause, info.killer, "Hit", "Zone", info.faction, nil)
-  check("alliance killer is blue", line:find("|cff0070dd", 1, true) and line:find("Alliance", 1, true), line)
+  local line = d.FormatDeathLine("Bob", info.cause, info.killer, "Hit", "Zone", nil)
+  check("killer and attack in the text", line == "Bob\nby Ganker (Hit)\nZone", line)
   a.env.UnitFactionGroup = function() return "Alliance" end
   info = d.ResolveDeath()
   check("alliance victim, hostile killer is Horde", info and info.faction == "H")
-  line = d.FormatDeathLine("Bob", info.cause, info.killer, "Hit", "Zone", info.faction, nil)
-  check("horde killer is not blue", not line:find("|cff0070dd", 1, true), line)
 end
 do
   local sim, a, _, d = Pair()
@@ -407,9 +403,8 @@ do
   check("pet kill names the owner", info and info.cause == "player" and info.reliable
     and info.killer == "Hunter-Realm" and info.pet == "Wolf", info and info.killer)
   check("pet owner on the alliance side", info and info.faction == "A")
-  local line = d.FormatDeathLine("Bob", info.cause, info.killer, "Bite", "Zone", info.faction, info.pet)
-  check("pet toast shows owner, pet, and blue", line:find("Hunter", 1, true) and line:find("Wolf", 1, true)
-    and line:find("|cff0070dd", 1, true) and line:find("Alliance", 1, true), line)
+  local line = d.FormatDeathLine("Bob", info.cause, info.killer, "Bite", "Zone", info.pet)
+  check("pet toast shows owner and pet", line:find("Hunter", 1, true) and line:find("Wolf", 1, true), line)
   d:BroadcastLocalDeath()
   sim:Run(2)
   check("pet owner is wanted", Sim.Entries(a) >= 1)
@@ -447,8 +442,6 @@ do
   sim:Run(1)
   local item = b.toasts[#b.toasts]
   check("old death wire has no faction", item and item.faction == nil and item.pet == nil, item and item.faction)
-  local line = b.GR:GetModule("Death").FormatDeathLine("Bob", "mob", "Wolf", "Bite", "Zone", nil, nil)
-  check("old death line is not blue", not line:find("|cff0070dd", 1, true))
 end
 
 -- A diagnostic must describe the same read that decided the published death.
@@ -1766,7 +1759,7 @@ do
   sim:Run(2)
   local item = b.toasts[1]
   local mid = item and ToastMiddle(ToastBody(b.GR:GetModule("Death"), item))
-  check("raid case 1 middle line", mid == "Mob: Raidboss [Fireball]", mid)
+  check("raid case 1 middle line", mid == "by Raidboss (Fireball)", mid)
   check("raid case 1 one death one toast", sim:Count("DEATH") == 1 and #b.toasts == 1 and #a.toasts == 0)
   check("raid case 1 no Wanted", Sim.Entries(a) == 0 and Sim.Entries(b) == 0 and sim:Count("WK") == 0)
 end
@@ -1777,7 +1770,7 @@ do
   sim:Run(2)
   local item = b.toasts[1]
   local mid = item and ToastMiddle(ToastBody(b.GR:GetModule("Death"), item))
-  check("raid case 2 middle line", mid == "Raidboss [Fireball]", mid)
+  check("raid case 2 middle line", mid == "Raidboss (Fireball)", mid)
   check("raid case 2 stays unknown scoring", a.deaths[1] and a.deaths[1].data.cause == "unknown"
     and a.deaths[1].data.killer == "?")
   check("raid case 2 one death one toast", sim:Count("DEATH") == 1 and #b.toasts == 1 and #a.toasts == 0)
@@ -1824,7 +1817,7 @@ do
   sim:Run(0.3)
   local item = b.toasts[1]
   local mid = item and ToastMiddle(ToastBody(b.GR:GetModule("Death"), item))
-  check("raid case 4 middle line", mid == "Mob: Raidboss [Fireball]", mid)
+  check("raid case 4 middle line", mid == "by Raidboss (Fireball)", mid)
   check("raid case 4 one death one toast", sim:Count("DEATH") == 1 and #b.toasts == 1 and #a.toasts == 0)
 end
 do
@@ -1843,7 +1836,7 @@ do
   sim:Run(0.2)
   local item = b.toasts[1]
   local mid = item and ToastMiddle(ToastBody(b.GR:GetModule("Death"), item))
-  check("raid case 5 middle line", mid == "Mob: Raidboss [Fireball]", mid)
+  check("raid case 5 middle line", mid == "by Raidboss (Fireball)", mid)
   check("raid case 5 one death one toast", sim:Count("DEATH") == 1 and #b.toasts == 1 and #a.toasts == 0)
   check("raid case 5 no Wanted", Sim.Entries(a) == 0 and sim:Count("WK") == 0)
 end
@@ -1854,8 +1847,7 @@ do
   sim:Run(2)
   local item = b.toasts[1]
   local mid = item and ToastMiddle(ToastBody(b.GR:GetModule("Death"), item))
-  check("stale raid hit keeps unknown display", mid == a.GR.Util.L("DEATH_TOAST_UNKNOWN"):match("\n(.+)\n")
-    or mid == "Cause unknown", mid)
+  check("stale raid hit keeps unknown display", mid == "Cause unknown", mid)
 end
 do
   local sim, a, b, d = RaidPair()

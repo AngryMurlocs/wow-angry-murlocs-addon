@@ -311,6 +311,24 @@ function Sync:Publish(fields)
   return e, nil
 end
 
+-- The note of an order is its first message. Members who got the order later, or only
+-- after sending it again, missed it; everybody else drops the known message id.
+local function SendNote(ws, e)
+  if not WL.Same(e.creatorKey, PlayerKey()) then return end
+  local m = ((ws.chat and ws.chat[e.id]) or {}).msgs
+  m = m and m[1]
+  if not m or not WL.Same(m.author, e.creatorKey) then return end
+  if math.abs((tonumber(m.t) or 0) - (tonumber(e.createdAt) or 0)) > 10 then return end
+  TrySend(string.format("WPM|%s|%s|%s|%d|%s", tostring(e.id), tostring(m.id), WL.CleanText(m.author, 48),
+    math.floor(tonumber(m.t) or 0), WL.CleanText(m.text, WL.MAX_CHAT_MSG)))
+end
+
+-- The creator's client turned my promise down because the order had changed meanwhile.
+local function TellRejected(e, member)
+  if not WL.Same(member, PlayerKey()) then return end
+  U.Print(string.format(U.L("V2_PLEDGE_REJECTED"), U.DisplayCharName(e.creatorKey)))
+end
+
 --- Retry a locally stored publish that failed transport (same entry id).
 function Sync:RetryPublish(entryId)
   local ws = Bag()
@@ -337,6 +355,7 @@ function Sync:RetryPublish(entryId)
   end
   local recipeWire = EncodeRecipeExt(e.id, e.revision, e.recipeId)
   if recipeWire then TrySend(recipeWire) end
+  SendNote(ws, e)
   e.pendingSend = nil
   GR:SendMessage("WORKSHOP_CHANGED")
   return e, nil
@@ -787,13 +806,13 @@ end
 
 local PARK_MAX = 64
 local parked = { pledges = {}, deliveries = {}, credits = {}, n = 0 }
-local catchupSeen = {}
-local catchupWaveUntil = 0
-local catchupReplyAt = {}
-local catchupScheduled = {}
+local catchup = nil -- the answer being sent: { scope, list, i, again }
+local catchupSeen = {} -- what went over the channel since the newest question
+local catchupAskedAt = {}
+local lastQuestionHeard = 0
 
 local function NoteCatchup(key)
-  if key and Wall() <= catchupWaveUntil then catchupSeen[key] = true end
+  if key and catchup then catchupSeen[key] = true end
 end
 
 local function CatchupCovered(key)
@@ -896,12 +915,10 @@ local function ApplyDeliveryLayer(ws, layer, deliveryId, entryId, member, shippe
     or (tonumber(after.receivedQty) or 0) ~= bRecv
     or (tonumber(after.creditedQty) or 0) ~= bCred
   ))
-  if changed then
-    NoteCatchup("del|" .. tostring(deliveryId) .. "|" .. tostring(after.shippedQty or 0)
-      .. "|" .. tostring(after.receivedQty or 0) .. "|" .. tostring(after.creditedQty or 0))
-  end
+  NoteCatchup("del|" .. tostring(deliveryId) .. "|" .. tostring(tonumber(shipped) or 0)
+    .. "|" .. tostring(tonumber(received) or 0) .. "|" .. tostring(tonumber(credited) or 0))
   local e2 = ws.entries[entryId]
-  if e2 and WL.Same(e2.creatorKey, PlayerKey()) then
+  if e2 and WL.Same(e2.creatorKey, PlayerKey()) and Sync:Allowed() then
     local d = ws.deliveries[deliveryId]
     if d and (tonumber(d.receivedQty) or 0) > (tonumber(d.creditedQty) or 0) then
       local creditedD, cerr = WL.ApplyAction(ws, {
@@ -952,8 +969,9 @@ local function DrainParked(ws, entryId)
   parked.pledges, parked.deliveries, parked.credits = keepP, keepD, keepC
 end
 
+-- Watching needs no sign-up: orders are received with sharing off. Everything
+-- sent about oneself stays behind Sync:Allowed() and the Comm gate.
 OnWire = function(tag, sender, rest)
-  if not Sync:Allowed() then return end
   local ws = Bag()
   if not ws then return end
   sender = U.NormalizeName and U.NormalizeName(sender) or sender
@@ -998,7 +1016,7 @@ OnWire = function(tag, sender, rest)
     local e = ws.entries[id]
     if not e then return end
     -- Only the creator accepts remote full withdraw (same gate as WPA).
-    if not WL.Same(e.creatorKey, PlayerKey()) then return end
+    if not WL.Same(e.creatorKey, PlayerKey()) or not Sync:Allowed() then return end
     baseRev = tonumber(baseRev) or 0
     if (tonumber(e.revision) or 0) ~= baseRev then
       TrySend(EncodeConfirm(id, member, 0, e.revision, false, 0))
@@ -1033,6 +1051,7 @@ OnWire = function(tag, sender, rest)
       elseif phase == "reject" then
         if WL.RestorePendingPledge(e, member, itemId) then
           GR:SendMessage("WORKSHOP_CHANGED")
+          TellRejected(e, member)
         end
         -- Full withdraw reject: restore every pending byItem slot.
         if row and row.kind == "withdraw_all" then
@@ -1090,6 +1109,7 @@ OnWire = function(tag, sender, rest)
     end
     if not id then return end
     rev = tonumber(rev) or 0
+    NoteCatchup("job|" .. tostring(id) .. "|" .. tostring(rev))
     local existing = ws.entries[id]
     if ws.tombstones[id] then return end
     if existing and (tonumber(existing.revision) or 0) >= rev then
@@ -1146,7 +1166,6 @@ OnWire = function(tag, sender, rest)
         e.recipeId = ws._pendingRecipe[id]
         ws._pendingRecipe[id] = nil
       end
-      NoteCatchup("job|" .. tostring(id) .. "|" .. tostring(rev))
       GR:SendMessage("WORKSHOP_CHANGED")
       DrainParked(ws, id)
     end
@@ -1198,7 +1217,8 @@ OnWire = function(tag, sender, rest)
     itemId = tonumber(itemId)
     if itemId and itemId < 1 then itemId = nil end
     local e = ws.entries[id]
-    if not e or not WL.Same(e.creatorKey, PlayerKey()) then return end
+    -- With sharing off no answer could be sent, so nothing is booked either.
+    if not e or not WL.Same(e.creatorKey, PlayerKey()) or not Sync:Allowed() then return end
     itemId = WL.ResolvePledgeItemId(e, itemId)
     baseRev = tonumber(baseRev) or 0
     if (tonumber(e.revision) or 0) ~= baseRev then
@@ -1440,7 +1460,10 @@ OnWire = function(tag, sender, rest)
       if not restored then
         restored = WL.RestorePendingPledge(e, member, itemId)
       end
-      if restored then GR:SendMessage("WORKSHOP_CHANGED") end
+      if restored then
+        GR:SendMessage("WORKSHOP_CHANGED")
+        TellRejected(e, member)
+      end
       clearMatchingOutbox()
     end
     return
@@ -1508,8 +1531,8 @@ OnWire = function(tag, sender, rest)
       local tomb, err = WL.ApplyAction(ws, {
         op = "remove", id = id, wireRev = tonumber(rev) or 0, received = true,
       }, sender, RosterSnapshot(), Wall())
+      if tomb then NoteCatchup("tomb|" .. tostring(id) .. "|" .. tostring(tomb.rev or rev)) end
       if tomb and err ~= "noop" then
-        NoteCatchup("tomb|" .. tostring(id) .. "|" .. tostring(tomb.rev or rev))
         GR:SendMessage("WORKSHOP_CHANGED")
       end
       return
@@ -1527,20 +1550,19 @@ OnWire = function(tag, sender, rest)
     -- Catchup request from a peer who was offline. Absence of an entry in an
     -- incomplete reply never means deletion — only explicit WPX tombstones do.
     if WL.Same(sender, PlayerKey()) then return end
-    if not Sync:Allowed() then return end
     local now = Wall()
-    catchupWaveUntil = math.max(catchupWaveUntil, now + 16)
+    lastQuestionHeard = now
     local who = string.lower(sender or "")
-    if catchupScheduled[who] then return end
-    if (catchupReplyAt[who] or 0) + 8 > now then return end
-    catchupScheduled[who] = true
-    local delay = 1 + math.random() * 4
-    C_Timer.After(delay, function()
-      catchupScheduled[who] = nil
-      if not Sync:Allowed() then return end
-      catchupReplyAt[who] = Wall()
-      Sync:ReplyCatchup(CATCHUP_REPLY_CAP)
-    end)
+    if not Sync:Allowed() or (catchupAskedAt[who] or 0) + 8 > now then return end
+    catchupAskedAt[who] = now
+    -- Whoever asks now has missed what was sent before.
+    catchupSeen = {}
+    if catchup then
+      catchup.again = true
+      return
+    end
+    catchup = { scope = U.GuildScopeKey(), again = true }
+    Sync:AnswerLater(2 + math.random() * 28)
     return
   end
 
@@ -1549,7 +1571,6 @@ end
 local CATCHUP_COOLDOWN = 45
 local CATCHUP_REPLY_CAP = 40 -- max open entries answered per request
 local lastCatchupAt = 0
-local lastCatchupReplyAt = 0
 
 local function EncodeCatchupReq()
   return string.format("WPSR|%d|0", Wall())
@@ -1559,106 +1580,132 @@ local function EncodePledgeSnap(entryId, memberKey, pledged, rev, itemId)
   return EncodeConfirm(entryId, memberKey, pledged, rev, true, itemId)
 end
 
---- Push open-entry snapshot to a peer (WPP/WPRE/WPD2/WPC). Skips private drafts.
-function Sync:ReplyCatchup(limit)
-  if not self:Allowed() then return 0 end
-  local ws = Bag()
-  if not ws then return 0 end
-  local now = Wall()
-  limit = math.min(tonumber(limit) or CATCHUP_REPLY_CAP, CATCHUP_REPLY_CAP)
-  local n = 0
-  local open = {}
-  for _, e in pairs(ws.entries) do
-    if type(e) == "table" and e.status == "open" and not e.pendingSend then
-      open[#open + 1] = e
-    end
+-- Sends one thing unless it already went over the channel. Returns 1 if it was sent.
+local function SendOnce(key, ...)
+  if CatchupCovered(key) then return 0 end
+  catchupSeen[key] = true
+  for i = 1, select("#", ...) do
+    local wire = select(i, ...)
+    if wire then TrySend(wire) end
   end
-  if #open == 0 and (not ws.tombstones or not next(ws.tombstones)) then
-    return 0
+  return 1
+end
+
+-- One open order with its promises and deliveries.
+local function SendOrder(ws, id)
+  local e = ws.entries[id]
+  if type(e) ~= "table" or e.status ~= "open" or e.pendingSend then return 0 end
+  local n = SendOnce("job|" .. tostring(id) .. "|" .. tostring(e.revision or 0),
+    EncodePublish(e), EncodeRecipeExt(e.id, e.revision, e.recipeId))
+  if not CatchupCovered("note|" .. tostring(id)) then
+    catchupSeen["note|" .. tostring(id)] = true
+    SendNote(ws, e)
   end
-  for i = 1, math.min(#open, limit) do
-    local e = open[i]
-    local jobKey = "job|" .. tostring(e.id) .. "|" .. tostring(e.revision or 0)
-    if not CatchupCovered(jobKey) then
-      TrySend(EncodePublish(e))
-    end
-    local recipeWire = EncodeRecipeExt(e.id, e.revision, e.recipeId)
-    if recipeWire then TrySend(recipeWire) end
-    if type(e.assignees) == "table" then
-      for mk, a in pairs(e.assignees) do
-        if type(a) == "table" then
-          if type(a.byItem) == "table" then
-            for iid, slot in pairs(a.byItem) do
-              if type(slot) == "table" and (tonumber(slot.pledged) or 0) > 0 then
-                local pk = "pl|" .. tostring(e.id) .. "|" .. tostring(mk) .. "|" .. tostring(tonumber(iid) or 0)
-                  .. "|" .. tostring(slot.pledged) .. "|" .. tostring(e.revision or 0)
-                if not CatchupCovered(pk) then
-                  TrySend(EncodePledgeSnap(e.id, mk, slot.pledged, e.revision, tonumber(iid)))
-                end
-              end
-            end
-          elseif (tonumber(a.pledged) or 0) > 0 then
-            local pk = "pl|" .. tostring(e.id) .. "|" .. tostring(mk) .. "|0|"
-              .. tostring(a.pledged) .. "|" .. tostring(e.revision or 0)
-            if not CatchupCovered(pk) then
-              TrySend(EncodePledgeSnap(e.id, mk, a.pledged, e.revision, 0))
-            end
-          end
-        end
+  local function Pledge(mk, itemId, qty)
+    if (tonumber(qty) or 0) <= 0 then return end
+    n = n + SendOnce("pl|" .. tostring(id) .. "|" .. tostring(mk) .. "|" .. tostring(itemId) .. "|" .. tostring(qty)
+      .. "|" .. tostring(e.revision or 0), EncodePledgeSnap(id, mk, qty, e.revision, itemId))
+  end
+  for mk, a in pairs(type(e.assignees) == "table" and e.assignees or {}) do
+    if type(a) == "table" and type(a.byItem) == "table" then
+      for iid, slot in pairs(a.byItem) do
+        if type(slot) == "table" then Pledge(mk, tonumber(iid) or 0, slot.pledged) end
       end
+    elseif type(a) == "table" then
+      Pledge(mk, 0, a.pledged)
     end
-    n = n + 1
   end
   for _, d in pairs(ws.deliveries or {}) do
-    if type(d) == "table" and ws.entries[d.entryId] and ws.entries[d.entryId].status == "open" then
-      local e = ws.entries[d.entryId]
-      local dkey = "del|" .. tostring(d.id) .. "|" .. tostring(d.shippedQty or 0)
-        .. "|" .. tostring(d.receivedQty or 0) .. "|" .. tostring(d.creditedQty or 0)
-      if not CatchupCovered(dkey) then
-        if e and WL.IsMultiItem(e) then
-          TrySend(EncodeDeliveryV2(d, "ship"))
-        else
-          TrySend(EncodeDelivery(d, "ship"))
-          local di = EncodeDeliveryItem(d)
-          if di then TrySend(di) end
-        end
-        if (tonumber(d.receivedQty) or 0) > 0 or (tonumber(d.creditedQty) or 0) > 0 then
-          if e and WL.IsMultiItem(e) then
-            TrySend(EncodeDeliveryV2(d, "recv"))
-          else
-            TrySend(EncodeDelivery(d, "recv"))
-          end
-        end
+    if type(d) == "table" and d.entryId == id then
+      local multi = WL.IsMultiItem(e)
+      local received, credited = tonumber(d.receivedQty) or 0, tonumber(d.creditedQty) or 0
+      local back = received > 0 or credited > 0
+      local encode = multi and EncodeDeliveryV2 or EncodeDelivery
+      n = n + SendOnce("del|" .. tostring(d.id) .. "|" .. tostring(d.shippedQty or 0) .. "|" .. received .. "|" .. credited,
+        encode(d, "ship"), not multi and EncodeDeliveryItem(d) or nil, back and encode(d, "recv") or nil)
+      if credited > 0 then
+        n = n + SendOnce("cred|" .. tostring(d.id) .. "|" .. credited, EncodeCredit(d, e.revision))
       end
-      if (tonumber(d.creditedQty) or 0) > 0 then
-        local ckey = "cred|" .. tostring(d.id) .. "|" .. tostring(d.creditedQty or 0)
-        if not CatchupCovered(ckey) then
-          TrySend(EncodeCredit(d, e.revision))
-        end
-      end
-    end
-  end
-  local tombSent = 0
-  for id, tomb in pairs(ws.tombstones or {}) do
-    if tombSent >= 20 then break end
-    if type(tomb) == "table" then
-      local tkey = "tomb|" .. tostring(id) .. "|" .. tostring(tomb.rev or 0)
-      if not CatchupCovered(tkey) then
-        TrySend(EncodeRemove(id, tomb.rev or 0))
-      end
-      tombSent = tombSent + 1
     end
   end
   return n
 end
 
+-- What there is to tell, in random order: several helpers then start at different
+-- ends and share the work.
+local function CatchupList(ws, limit)
+  local list = {}
+  for id, e in pairs(ws.entries) do
+    if type(e) == "table" and e.status == "open" and not e.pendingSend and #list < limit then list[#list + 1] = id end
+  end
+  local tombs = 0
+  for id, tomb in pairs(ws.tombstones or {}) do
+    if tombs >= 20 then break end
+    if type(tomb) == "table" then
+      tombs = tombs + 1
+      list[#list + 1] = { id = id, rev = tomb.rev or 0 }
+    end
+  end
+  for i = #list, 2, -1 do
+    local j = math.random(i)
+    list[i], list[j] = list[j], list[i]
+  end
+  return list
+end
+
+--- Answer a question: one order at a time, and only what nobody else has sent
+-- meanwhile. Returns how many things there are to tell.
+function Sync:ReplyCatchup(limit)
+  local ws = self:Allowed() and Bag()
+  if not ws then
+    catchup = nil
+    return 0
+  end
+  catchup = { scope = U.GuildScopeKey(), i = 0,
+    list = CatchupList(ws, math.min(tonumber(limit) or CATCHUP_REPLY_CAP, CATCHUP_REPLY_CAP)) }
+  local n = #catchup.list
+  self:AnswerNext()
+  return n
+end
+
+function Sync:AnswerLater(delay)
+  local mine = catchup
+  C_Timer.After(delay, function()
+    if catchup == mine and mine then Sync:AnswerNext() end
+  end)
+end
+
+function Sync:AnswerNext()
+  if not catchup then return end
+  local ws = self:Allowed() and catchup.scope == U.GuildScopeKey() and Bag()
+  if not ws then
+    catchup = nil
+    return
+  end
+  if catchup.again then return self:ReplyCatchup(CATCHUP_REPLY_CAP) end
+  -- own promises and everything else waiting go first
+  if Comm:QueueSize("data") > 0 then return self:AnswerLater(1) end
+  while catchup.i < #catchup.list do
+    catchup.i = catchup.i + 1
+    local one = catchup.list[catchup.i]
+    local sent
+    if type(one) == "table" then
+      sent = SendOnce("tomb|" .. tostring(one.id) .. "|" .. tostring(one.rev), EncodeRemove(one.id, one.rev))
+    else
+      sent = SendOrder(ws, one)
+    end
+    if sent > 0 then return self:AnswerLater(0.6 + math.random() * 1.2) end
+  end
+  catchup = nil
+end
+
 function Sync:RequestCatchup(force)
-  if not self:Allowed() then return false, "privacy" end
   if not U.GuildScopeKey or not U.GuildScopeKey() then return false, "no_scope" end
   local now = Wall()
   if not force and lastCatchupAt + CATCHUP_COOLDOWN > now then return false, "cooldown" end
   lastCatchupAt = now
-  return TrySend(EncodeCatchupReq())
+  -- Only a question, so not in the gated "workshop" category.
+  return Comm:Send(EncodeCatchupReq(), "data", "misc")
 end
 
 function Sync:OnEnable()
@@ -1672,14 +1719,13 @@ function Sync:OnEnable()
     self:SweepOutbox()
     local mail = GR:GetModule("WorkshopMailTrack")
     if mail and mail.CancelDraft then mail:CancelDraft() end
-    if self:Allowed() and U.GuildScopeKey and U.GuildScopeKey() then
-      if C_Timer and C_Timer.After then
-        C_Timer.After(2, function()
-          if Sync:Allowed() then Sync:RequestCatchup() end
-        end)
-      else
-        self:RequestCatchup()
-      end
+    if U.GuildScopeKey and U.GuildScopeKey() then
+      -- Who only watches can wait, and the answer to somebody else's question is
+      -- heard by everybody.
+      local since, watching = Wall(), not self:Allowed()
+      C_Timer.After(watching and 20 + math.random() * 40 or 2, function()
+        if not watching or lastQuestionHeard < since then Sync:RequestCatchup() end
+      end)
     end
   end)
   GR:BindMessage(self, "SHARE_WORKSHOP_CHANGED", function()
@@ -1721,5 +1767,5 @@ function Sync:OnDisable()
   GR:UnbindMessages(self)
   self._rosterFrame = nil
   parked = { pledges = {}, deliveries = {}, credits = {}, n = 0 }
-  catchupSeen = {}
+  catchup, catchupSeen = nil, {}
 end

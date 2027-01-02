@@ -3,7 +3,8 @@
 --   "**Version:**" in README.md, and the top "## X.Y.Z" in CHANGELOG.md.
 -- An optional "## Unreleased" section may sit above the top version.
 -- With the argument "release" (release MRs) there must be no "## Unreleased"
--- section any more, so the new version is the top section.
+-- section any more, so the new version is the top section, and the page
+-- "What is new?" in the addon (UI/WhatsNew.lua) starts with it.
 -- Run from repo root: luajit Tests/Version_test.lua [release]
 
 local releaseMode = arg and arg[1] == "release"
@@ -26,6 +27,7 @@ local function check(name, cond)
 end
 
 local SEMVER = "^%d+%.%d+%.%d+$"
+local BETA = "^%d+%.%d+%.%d+%-beta%.%d+$"
 
 local toc = ReadFile("AngryMurlocs.toc"):match("## Version:%s*([^\r\n]+)")
 local lua = ReadFile("AngryMurlocs.lua"):match('GR%.VERSION%s*=%s*"([^"]+)"')
@@ -46,7 +48,8 @@ end
 local hasUnreleased = headings[1] == "Unreleased"
 local changelog = hasUnreleased and headings[2] or headings[1]
 
-check("toc version is X.Y.Z (" .. tostring(toc) .. ")", toc and toc:match(SEMVER) ~= nil)
+local beta = toc and toc:match(BETA) ~= nil
+check("toc version is X.Y.Z or X.Y.Z-beta.N (" .. tostring(toc) .. ")", beta or toc and toc:match(SEMVER) ~= nil)
 check("GR.VERSION matches toc (" .. tostring(lua) .. ")", lua == toc)
 check("README version matches toc (" .. tostring(readme) .. ")", readme == toc)
 check("CHANGELOG top version matches toc (" .. tostring(changelog) .. ")", changelog == toc)
@@ -60,6 +63,11 @@ check("at most one Unreleased section, and only at the top",
 
 if releaseMode then
   check("release: no Unreleased section left", not hasUnreleased)
+  local news = ReadFile("UI/WhatsNew.lua"):match('\n%s*version%s*=%s*"([^"]+)"')
+  check("release: top version in UI/WhatsNew.lua matches toc (" .. tostring(news) .. ")", news == toc:match("^[^%-]+"))
+  -- a beta must not tell the guild that there is an update
+  check("release: marked as test build only when it is a beta",
+    (ReadFile("AngryMurlocs.lua"):find("GR.TEST_BUILD = true", 1, true) ~= nil) == beta)
 end
 
 print(fails .. " failures")

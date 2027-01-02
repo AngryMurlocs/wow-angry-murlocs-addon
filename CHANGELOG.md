@@ -1,8 +1,30 @@
 # AngryMurlocs Changelog
 
-## Unreleased
+## 2.0.0-beta.1
 
-- Guild map pins stay at the last known spot until that person moves, goes offline, or stops sharing. Hover shows how old the last ping is.
+This is a test version. Your lists and settings from 1.0.8 are kept. Please tell us on our Discord what does not work.
+
+- All new look: the guild banner is the menu, with Overview, Guild, Workshop, Wanted, Guild bank and Settings in one calm window
+- One search field finds recipes, orders, members, wanted players and bank items at once
+- New guild page: everyone with rank, level, zone and role, and professions with skill and specialization. Enter your own role and main, and twinks show who they belong to
+- Add a second role next to your main one; officers can fill in role and main for members who have not done so
+- Click a member to open their profile: professions with all recipes, main and alts, open orders, and what they did lately
+- Workshop orders are visible to everyone, and there is nothing to switch on before you post or help. A new order just needs an item and an amount
+- Wanted players get a poster with their last sighting, last kill and victims, and a button that shows the spot on the map
+- New guild bank page: see what is in the bank from anywhere, with a history that goes back further than the game's own log. You see exactly the tabs you may open in the game
+- Request an item from the guild bank with one click. Whoever may take it out approves it and hands it over, and can look up later who got what
+- New notifications for level-ups, deaths, sightings, new orders and bank requests. They stay quiet in combat, and a click opens what it is about
+- Notification sounds use the sounds of the current game client again, with many more to choose from, including murlocs, a peon and the Horde. Every notification starts with a murloc call, which you can change or switch off in the settings
+- Settings in four clear areas: profile, notifications, map, window and help. Test every notification with its sound, set the size of notifications and map pins with a slider, and choose the sound channel
+- New options: only see every tenth level-up, and keep quiet in dungeons and raids
+- A short opening show with a piece of our own guild song greets everyone once after the update. Skip it any time, or watch it again with `/am intro`
+- A quick hands-on tour shows you around. A card on the overview helps you set up your character: role, main and what the guild sees of you. Nothing of it is a must, and you can start the tour again in the settings
+- Listen to our guild song: in the settings, with `/am song`, or by clicking the murloc on the banner
+- After an update, the overview points to a short list of what is new. You find it in the settings at any time
+- Guild map pins stay at the last known spot until that person moves, goes offline, or stops sharing. Hover shows how old the last ping is
+- To ask a crafter, whisper them or turn the recipe into an order. The prepared request text and the filter by minimum skill are gone
+- The murloc calls in chat and their key bindings are gone
+- Your lists and settings are kept, and guildmates with version 1.0.8 still exchange data with you
 
 ## 1.0.8
 

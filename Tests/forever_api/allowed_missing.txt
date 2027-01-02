@@ -8,4 +8,3 @@ GetSkillLineInfo              # same as GetNumSkillLines
 GetItemCount                  # bag count fallback next to C_Item.GetItemCount; checked with type() (Modules/ProfRecipes.lua)
 GetItemInfo                   # item name/icon fallback next to C_Item; checked before the call (Modules/ProfRecipes.lua)
 GetDeathRecapLink             # diagnostics only, checked with type() (Modules/Death.lua)
-InterfaceOptions_AddCategory  # old settings fallback when Settings API is missing (Modules/Options.lua)

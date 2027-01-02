@@ -12,58 +12,6 @@ local function check(name, cond, extra)
   end
 end
 
-local function NewFrame()
-  local f = Sim.Stub()
-  f._shown = true
-  f._scripts = {}
-  f.Show = function(self) self._shown = true end
-  f.Hide = function(self) self._shown = false end
-  f.IsShown = function(self) return self._shown end
-  f.SetScript = function(self, ev, fn) self._scripts[ev] = fn end
-  f.GetScript = function(self, ev) return self._scripts[ev] end
-  f.HookScript = function(self, ev, fn)
-    local prev = self._scripts[ev]
-    if prev then
-      self._scripts[ev] = function(...)
-        prev(...)
-        fn(...)
-      end
-    else
-      self._scripts[ev] = fn
-    end
-  end
-  f.SetText = function(self, t) self._text = t or "" end
-  f.GetText = function(self) return self._text or "" end
-  f.SetChecked = function(self, v) self._checked = v and true or false end
-  f.GetChecked = function(self) return self._checked end
-  f.SetMinMaxValues = function() end
-  f.SetValueStep = function() end
-  f.SetValue = function(self, v) self._value = v end
-  f.GetValue = function(self) return self._value or 0 end
-  f.Disable = function() end
-  f.Enable = function() end
-  f.CreateFontString = function()
-    local fs = NewFrame()
-    fs.SetTextColor = function() end
-    fs.GetStringHeight = function() return 12 end
-    return fs
-  end
-  f.CreateTexture = function() return NewFrame() end
-  return f
-end
-
-local UI_ENV = {
-  GetNumSkillLines = function() return 0 end,
-  UISpecialFrames = {},
-  tinsert = table.insert,
-  IsShiftKeyDown = function() return false end,
-  UnitAffectingCombat = function() return false end,
-  IsFalling = function() return false end,
-  IsInInstance = function() return false end,
-  CreateFrame = NewFrame,
-  GameTooltip_Hide = function() end,
-}
-
 local function CountKeys(t)
   local n = 0
   for _ in pairs(t or {}) do n = n + 1 end
@@ -228,105 +176,6 @@ do
   check("changed roster schedules refresh", scheduled == 1, scheduled)
 end
 
--- Start page SYNC_STATUS does not sort wanted. Closed workshop does not repaint.
-do
-  local sim = Sim.New(14)
-  local bob = sim:AddClient("Bob", {
-    extraFiles = {
-      "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/WantedPanel.lua",
-      "Modules/Professions.lua", "Modules/ProfRecipes.lua", "Modules/Positions.lua",
-      "Modules/MapPins.lua", "Modules/UI.lua", "Modules/WorkshopSync.lua",
-      "Modules/WorkshopPanel.lua", "Modules/MinimapButton.lua", "Modules/Options.lua",
-      "Modules/ProfRecipePanel.lua",
-    },
-    env = UI_ENV,
-  })
-  local GR = bob.GR
-  local ui = GR:GetModule("UI")
-  local scope = GR.Util.GetScopeDB()
-  for i = 1, 30 do
-    scope.wanted["Foe" .. i .. "-Realm"] = {
-      schema = 2, legacy = i, origins = {}, count = i, lastKillTime = 10, lastSeenTime = 0,
-    }
-  end
-  check("show general", pcall(ui.ShowTab, ui, "general"))
-  local sorts = 0
-  local orig = GR.WantedLogic.Sorted
-  GR.WantedLogic.Sorted = function(...)
-    sorts = sorts + 1
-    return orig(...)
-  end
-  ui._generalPaintCount = 0
-  GR:SendMessage("SYNC_STATUS", "receiving")
-  check("SYNC_STATUS no wanted sort", sorts == 0, sorts)
-  check("SYNC_STATUS no full general paint", (ui._generalPaintCount or 0) == 0, ui._generalPaintCount)
-  GR.WantedLogic.Sorted = orig
-
-  local frame = ui:GetFrame()
-  frame:Hide()
-  ui._workshopBoardPaints = 0
-  ui._workshopDetailPaints = 0
-  GR:SendMessage("WORKSHOP_CHANGED")
-  sim:Step(0.2)
-  check("closed workshop no board paint", (ui._workshopBoardPaints or 0) == 0, ui._workshopBoardPaints)
-  check("closed workshop no detail paint", (ui._workshopDetailPaints or 0) == 0, ui._workshopDetailPaints)
-  check("closed workshop marked dirty", ui._workshopDirty == true)
-
-  GR.db.privacy.shareWorkshop = true
-  sim:Step(0.6)
-  local scopeWs = GR.Util.GetScopeDB()
-  scopeWs.workshop = GR.WorkshopLogic.Ensure(scopeWs.workshop)
-  scopeWs.workshop.entries["Ann~1~1"] = {
-    id = "Ann~1~1",
-    status = "open",
-    creatorKey = "ann",
-    title = "Need cloth",
-  }
-  local minimap = GR:GetModule("MinimapButton")
-  GR:SendMessage("WORKSHOP_CHANGED")
-  sim:Step(0.2)
-  check("closed workshop still updates minimap", minimap:_UnreadTextForTest() == "1", minimap:_UnreadTextForTest())
-  check("closed workshop still no board paint", (ui._workshopBoardPaints or 0) == 0, ui._workshopBoardPaints)
-  check("reopen workshop", pcall(ui.ShowTab, ui, "prof"))
-  sim:Step(0.2)
-  check("reopen paints workshop board", (ui._workshopBoardPaints or 0) > 0, ui._workshopBoardPaints)
-  check("reopen clears workshop dirty", ui._workshopDirty == false)
-end
-
--- Profession sort asks PeerAge once per member.
-do
-  local sim = Sim.New(15)
-  local bob = sim:AddClient("Bob", {
-    extraFiles = {
-      "Modules/Professions.lua", "Modules/ProfRecipes.lua", "Modules/UI.lua",
-      "Modules/Wanted.lua", "Modules/Positions.lua", "Modules/Options.lua",
-      "Modules/ProfRecipePanel.lua", "Modules/WorkshopSync.lua", "Modules/WorkshopPanel.lua",
-    },
-    env = UI_ENV,
-  })
-  local GR = bob.GR
-  local scope = GR.Util.GetScopeDB()
-  for i = 1, 50 do
-    scope.prof.cache["Member" .. i .. "-Realm"] = {
-      list = { { key = "alch", skill = 100 + i } },
-      classFile = "MAGE",
-      time = 1,
-    }
-  end
-  local ui = GR:GetModule("UI")
-  check("show prof", pcall(ui.ShowTab, ui, "prof"))
-  check("show members", pcall(ui.ShowWorkshopNav, ui, "members"))
-  local peerCalls = 0
-  local orig = GR.Comm.PeerAge
-  GR.Comm.PeerAge = function(self, name)
-    peerCalls = peerCalls + 1
-    return orig(self, name)
-  end
-  ui:RefreshList()
-  GR.Comm.PeerAge = orig
-  check("50 members peer age once each", peerCalls == 50, peerCalls)
-end
-
 -- Recipe frames: budget per explicit frame, not drained by chained After(0).
 do
   local sim = Sim.New(16)
@@ -394,8 +243,7 @@ end
 do
   local sim = Sim.New(17)
   local bob = sim:AddClient("Bob", {
-    extraFiles = { "Modules/Professions.lua", "Modules/ProfRecipes.lua", "Modules/UI.lua", "Modules/ProfRecipePanel.lua" },
-    env = UI_ENV,
+    extraFiles = { "Modules/Professions.lua", "Modules/ProfRecipes.lua" },
   })
   local R = bob.GR:GetModule("ProfRecipes")
   local scope = bob.GR.Util.GetScopeDB()
@@ -407,10 +255,6 @@ do
   sim.clock = sim.clock + 5
   local acks = 0
   bob.GR:RegisterMessage("PROF_RECIPES_ACK", function() acks = acks + 1 end)
-  local ui = bob.GR:GetModule("UI")
-  check("open catalog host", pcall(ui.ShowTab, ui, "prof"))
-  ui:_ArmRecipeFetchForTest("Ann-Realm", "alch")
-  check("fetch armed", ui:_RecipeFetchPendingForTest() == "request", ui:_RecipeFetchPendingForTest())
   local changed = 0
   bob.GR:RegisterMessage("PROF_RECIPES_CHANGED", function() changed = changed + 1 end)
   R:OnRecipeUpdate("Ann-Realm", data, "direct")
@@ -418,7 +262,6 @@ do
   check("unchanged catalog keeps index", R.IndexGeneration() == gen, R.IndexGeneration())
   check("unchanged catalog updates recvAt", scope.prof.cache["Ann-Realm"].recipes.alch.recvAt ~= recv)
   check("unchanged catalog skips content event", changed == 0, changed)
-  check("unchanged catalog ends fetch", ui:_RecipeFetchPendingForTest() == nil, ui:_RecipeFetchPendingForTest())
 end
 
 -- Session dedupe expires; pending sync headers expire and clear on guild change.
@@ -446,34 +289,6 @@ do
   check("header parked again", bob.Wanted:_PendingHeaderCountForTest() == 1, bob.Wanted:_PendingHeaderCountForTest())
   bob.Wanted:OnDisable()
   check("disable clears headers", bob.Wanted:_PendingHeaderCountForTest() == 0, bob.Wanted:_PendingHeaderCountForTest())
-end
-
--- Recent-sighting filter drops entries that age out, without new wanted data.
-do
-  local sim = Sim.New(19)
-  local bob = sim:AddClient("Bob", {
-    extraFiles = {
-      "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/WantedPanel.lua",
-      "Modules/Professions.lua", "Modules/ProfRecipes.lua", "Modules/Positions.lua",
-      "Modules/UI.lua", "Modules/Options.lua", "Modules/ProfRecipePanel.lua",
-      "Modules/WorkshopSync.lua", "Modules/WorkshopPanel.lua",
-    },
-    env = UI_ENV,
-  })
-  local ui = bob.GR:GetModule("UI")
-  local scope = bob.GR.Util.GetScopeDB()
-  local now = bob.GR.Util.WallTime()
-  scope.wanted["Seen-Realm"] = {
-    schema = 2, legacy = 1, origins = {}, count = 1,
-    lastKillTime = now, lastSeenTime = now, lastSeenZone = "Elwynn", lastSeenBy = "Ann",
-  }
-  check("show wanted", pcall(ui.ShowTab, ui, "wanted"))
-  bob.Wanted:_SetRecentOnlyForTest(true)
-  bob.Wanted:Refresh()
-  check("recent sight listed", bob.Wanted:_RecentShownCountForTest() == 1, bob.Wanted:_RecentShownCountForTest())
-  sim.clock = sim.clock + 301
-  sim:Step(1.1)
-  check("aged sight leaves recent filter", bob.Wanted:_RecentShownCountForTest() == 0, bob.Wanted:_RecentShownCountForTest())
 end
 
 print(string.format("%d failures", fails))

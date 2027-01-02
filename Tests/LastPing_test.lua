@@ -99,6 +99,7 @@ do
   local sim = Sim.New(21)
   local alice = AddPosClient(sim, "Alice", { share = false })
   local pos = alice.GR:GetModule("Positions")
+  Recv(alice, "MEQ|1", "Bob-Realm")
   Recv(alice, "POS|1429|0.4000|0.4100|Elwynn|0|MAGE|60", "Bob-Realm")
   local first = pos:Get("Bob-Realm")
   check("first ping cached", first ~= nil and first.mapId == 1429)
@@ -120,6 +121,27 @@ do
   check("map change replaces ping", moved and moved.mapId == 1430 and moved.x == 0.22)
   check("empty zone keeps later fields", moved and moved.zone == "" and moved.dead == true and moved.level == 61)
   check("new ping updates time", moved and moved.time ~= t0)
+end
+
+-- 1.0.8 cannot say "I stopped sharing", so its pins still go after a minute.
+do
+  local sim = Sim.New(23)
+  local alice = AddPosClient(sim, "Alice", { share = false })
+  local pos = alice.GR:GetModule("Positions")
+  Recv(alice, "POS|1429|0.4000|0.4100|Elwynn|0|MAGE|60", "Old-Realm")
+  sim:Run(40)
+  check("old version: pin stays a while", pos:Get("Old-Realm") ~= nil)
+  sim:Run(80)
+  check("old version: pin goes", pos:Get("Old-Realm") == nil)
+  for i, hello in ipairs({ "MEQ|1", "ME|1|x", "POSOFF", "VER|2.0.0", "BKQ|1|1|0" }) do
+    local who = "New" .. i .. "-Realm"
+    Recv(alice, hello, who)
+    Recv(alice, "POS|1429|0.4000|0.4100|Elwynn|0|MAGE|60", who)
+  end
+  Recv(alice, "VER|1.0.8", "Older-Realm")
+  Recv(alice, "POS|1429|0.4000|0.4100|Elwynn|0|MAGE|60", "Older-Realm")
+  sim:Run(200)
+  check("new versions keep their pin", CountCache(pos) == 5 and pos:Get("Older-Realm") == nil, CountCache(pos))
 end
 
 -- Combat / BG / instance pause does not drop a received last ping.

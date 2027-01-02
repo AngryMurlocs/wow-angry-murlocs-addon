@@ -22,6 +22,15 @@ local function GuildName()
   return nil
 end
 
+-- Hours since a member was last online, or nil.
+local function LastOnline(i)
+  if type(GetGuildRosterLastOnline) ~= "function" then return nil end
+  local y, mo, d, h = GetGuildRosterLastOnline(i)
+  y, mo, d, h = tonumber(U.Plain(y)), tonumber(U.Plain(mo)), tonumber(U.Plain(d)), tonumber(U.Plain(h))
+  if not (y or mo or d or h) then return nil end
+  return (y or 0) * 8760 + (mo or 0) * 730 + (d or 0) * 24 + (h or 0)
+end
+
 local function ReadOnline(v)
   v = U.Plain and U.Plain(v) or v
   if v == true or v == 1 then return true end
@@ -50,6 +59,41 @@ function R.IsMember(name)
   return key and snap.byKey[key] ~= nil or false
 end
 
+-- Officer = may read and write the officer chat (rank flags 3 and 4). index 0 = guild master.
+-- nil when the game does not tell.
+function R.OfficerRank(index)
+  if index == 0 then return true end
+  if not index or not C_GuildInfo or type(C_GuildInfo.GuildControlGetRankFlags) ~= "function" then return nil end
+  local ok, flags = pcall(C_GuildInfo.GuildControlGetRankFlags, index + 1)
+  if not ok or type(flags) ~= "table" then return nil end
+  local any = false
+  for i = 1, #flags do any = any or U.Plain(flags[i]) == true end
+  if not any then return nil end -- every rank may do something, so this is no answer
+  return U.Plain(flags[3]) == true and U.Plain(flags[4]) == true
+end
+
+-- Row of one member or nil.
+function R.Member(name)
+  local key = U.CharKey(name)
+  return key and snap.byKey[key]
+end
+
+function R.OwnRankName()
+  return (U.Plain((select(2, GetGuildInfo("player")))))
+end
+
+function R.OwnRank()
+  local _, _, index = GetGuildInfo("player")
+  return tonumber((U.Plain(index)))
+end
+
+function R.IsSelfOfficer()
+  if IsGuildLeader and U.Plain(IsGuildLeader()) then return true end
+  local known = R.OfficerRank(R.OwnRank())
+  if known == nil then return U.IsGuildOfficer() == true end
+  return known
+end
+
 function R.Refresh()
   local guild = GuildName()
   if not guild then
@@ -75,15 +119,21 @@ function R.Refresh()
   local members, byKey = {}, {}
   local complete = n > 0
   for i = 1, n do
-    local name, _, rankIndex, _, _, _, _, _, onlineRaw = GetGuildRosterInfo(i)
+    local name, rankName, rankIndex, level, _, zone, _, _, onlineRaw, _, classFile = GetGuildRosterInfo(i)
     name = U.Plain and U.Plain(name) or name
     if type(name) == "string" and name ~= "" then
       local row = {
         name = name,
         rankIndex = tonumber(rankIndex) or 99,
+        rankName = U.Plain(rankName),
         officerCapable = false,
         online = ReadOnline(onlineRaw),
+        -- Display only; a new zone alone does not count as a changed roster.
+        level = tonumber(U.Plain(level)),
+        zone = U.Plain(zone),
+        classFile = U.Plain(classFile),
       }
+      if not row.online then row.lastOnline = LastOnline(i) end
       members[#members + 1] = row
       local key = U.CharKey and U.CharKey(name)
       if key then

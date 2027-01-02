@@ -71,6 +71,25 @@ do
   check("decode keeps higher skill", list[1].skill == 200, tostring(list[1] and list[1].skill))
 end
 
+-- Specialization: own one is found and sent, old and odd texts are harmless
+do
+  local sim = Sim.New(84)
+  local alice = MakeClient(sim, "Alice")
+  local P = alice.GR:GetModule("Professions")
+  local known = { [9787] = true, [17040] = true, [20219] = true }
+  alice.env.C_SpellBook = { IsSpellKnownOrInSpellBook = function(id) return known[id] == true end }
+  check("special one first", P.OwnSpec("bs") == "hammer")
+  check("gnome", P.OwnSpec("eng") == "gnome")
+  check("none", P.OwnSpec("lw") == nil and P.OwnSpec("cook") == nil)
+  local wire = P.Encode({ { key = "bs", skill = 300, spec = "hammer" }, { key = "mine", skill = 290 } }, "WARRIOR")
+  check("wire", wire == "WARRIOR+bs:300+mine:290+bs=hammer", wire)
+  local list, class = P.Decode(wire)
+  check("decode spec", #list == 2 and list[1].spec == "hammer" and list[2].spec == nil and class == "WARRIOR")
+  check("no spec", P.Decode("bs:300")[1].spec == nil)
+  check("unknown spec dropped", P.Decode("bs:300+bs=dragon")[1].spec == nil)
+  check("spec without profession", #P.Decode("bs=armor+mine:3") == 1)
+end
+
 -- Offline catalog-only stub survives ClearEmptyRemoteStubs after migrate
 do
   local sim = Sim.New(82)

@@ -30,7 +30,7 @@ Wichtig:
 1. **Branch** von aktuellem `main` aus: `feature/…`, `fix/…`, `docs/…`. Nie direkt auf `main` arbeiten.
 2. **Viele kleine Commits auf Englisch**, z. B. `fix(death): keep killer unknown without proof`.
    Typen: `feat`, `fix`, `change`, `remove`, `docs`, `chore`, `ci`, `test`, `refactor`, `release`.
-3. **Changelog:** Was Spieler merken, kommt als kurze Zeile unter `## Unreleased` ganz oben in `CHANGELOG.md`.
+3. **Changelog:** Was Spieler merken, kommt als kurze Zeile unter `## Unreleased` ganz oben in `CHANGELOG.md`. Was sie ausprobieren sollen, steht außerdem auf der Seite „Was ist neu?“ im Addon (`UI/WhatsNew.lua`). Wie man das schreibt: [`.claude/skills/whats-new/SKILL.md`](.claude/skills/whats-new/SKILL.md).
 4. **Merge Request nach `main`.** Die Pipeline führt die Tests aus und prüft den Titel.
 5. **Go 1:** Jeder MR ist ein Sammel-MR. Bevor etwas auf `main` landet, zeigt der Agent die Commits, die mitgehen, und die neuen Changelog-Zeilen. Er fragt außerdem, ob du noch weitere Änderungen oder Wünsche hast, die mit hinein sollen. Gemergt wird erst nach deinem Ja, **ohne Squash**.
 6. **Release** (neue Version), sobald es sich lohnt, siehe unten.

@@ -2,17 +2,13 @@
 ## Title: AngryMurlocs
 ## Notes: Angry Murlocs guild helper — map pins, guild workshop, Wanted sightings
 ## Notes-deDE: Angry Murlocs Gilden-Helfer — Pins, Gildenwerkstatt, Wanted-Sichtungen
-## Version: 1.0.8
+## Version: 2.0.0-beta.1
 ## SavedVariables: AngryMurlocsDB
 
 Localization\enUS.lua
-Localization\nerglish\enUS.lua
 Localization\deDE.lua
-Localization\nerglish\deDE.lua
 Core\Util.lua
 Core\GuildRoster.lua
-Core\Nerglish.lua
-Core\Theme.lua
 Core\Protocol.lua
 Core\Queue.lua
 Core\Toasts.lua
@@ -24,11 +20,19 @@ Core\MetaReplyPolicy.lua
 Core\RecipeSyncLogic.lua
 Core\Comm.lua
 Core\WantedLogic.lua
+Core\BankLog.lua
+Core\BankShare.lua
+Core\BankStock.lua
+Core\BankRequests.lua
 Core\WorkshopLogic.lua
 Core\WorkshopItemSearch.lua
 Core\RecipeCategories.lua
-Core\RecipeListView.lua
+Core\People.lua
+Core\Feed.lua
 AngryMurlocs.lua
+Modules\People.lua
+Modules\PeopleSync.lua
+Modules\Feed.lua
 Modules\Positions.lua
 Modules\MapPins.lua
 Modules\Professions.lua
@@ -36,14 +40,40 @@ Modules\ProfRecipes.lua
 Modules\Death.lua
 Modules\Wanted.lua
 Modules\WantedSync.lua
-Modules\WantedPanel.lua
 Modules\LevelUp.lua
-Modules\NerglishEvents.lua
 Modules\WorkshopSync.lua
 Modules\WorkshopMailTrack.lua
 Modules\WorkshopGuildBankTrack.lua
-Modules\UI.lua
-Modules\WorkshopPanel.lua
-Modules\ProfRecipePanel.lua
-Modules\MinimapButton.lua
-Modules\Options.lua
+Modules\BankRights.lua
+Modules\BankRead.lua
+Modules\BankSync.lua
+Modules\BankRequests.lua
+UI\Style.lua
+UI\Widgets.lua
+UI\Data.lua
+UI\DataWorkshop.lua
+UI\DataWanted.lua
+UI\DataBank.lua
+UI\Song.lua
+UI\Window.lua
+UI\Toast.lua
+UI\Minimap.lua
+UI\JobCard.lua
+UI\WhatsNew.lua
+UI\PageNews.lua
+UI\PageStart.lua
+UI\PageDeaths.lua
+UI\PageGuild.lua
+UI\PageProfile.lua
+UI\Setup.lua
+UI\Tour.lua
+UI\Intro.lua
+UI\PageWorkshop.lua
+UI\Orders.lua
+UI\OrderDetail.lua
+UI\NewOrder.lua
+UI\Recipes.lua
+UI\PageWanted.lua
+UI\PageBank.lua
+UI\PageSearch.lua
+UI\PageOptions.lua

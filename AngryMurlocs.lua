@@ -1,7 +1,9 @@
 local GR = AngryMurlocs
 local U = GR.Util
 
-GR.VERSION = "1.0.8"
+GR.VERSION = "2.0.0-beta.1"
+-- Beta: shows "test build" in the window and never announces a version to the guild.
+GR.TEST_BUILD = true
 GR.DISCORD_INVITE = "https://discord.murlocs.eu"
 GR._modules = GR._modules or {}
 GR._moduleOrder = GR._moduleOrder or {}
@@ -82,30 +84,9 @@ local defaults = {
   minimap = {
     angle = 220,
   },
-  frames = {
-    main = { point = nil },
-    professions = { point = nil }, -- legacy; migrated into main
-    wanted = { point = nil }, -- legacy unused
-  },
-  ui = {
-    nerglishStyle = "off", -- "off" | "nerglish" | "schmaeh"
-  },
-  levelUp = {
-    showToasts = true,
-    point = nil,
-    scale = 1,
-    duration = 8.0,
-    locked = false,
-    toastStyle = "art", -- "art" | "classic"
-  },
-  death = {
-    showToasts = true,
-    point = nil,
-    scale = 1,
-    duration = 10.0,
-    locked = false,
-    toastStyle = "art", -- "art" | "classic"
-  },
+  -- Place and duration moved to db.toast (UI/Toast.lua); old values stay for 1.0.8.
+  levelUp = { showToasts = true, duration = 8.0 },
+  death = { showToasts = true, duration = 10.0 },
   diag = {
     enabled = false,
   },
@@ -316,15 +297,10 @@ frame:SetScript("OnEvent", function(_, event, ...)
       end
     end
     AngryMurlocsDB = AngryMurlocsDB or {}
-    -- Before CopyDefaults: old nerglishYell must map before style default "off" lands.
-    if GR.Nerglish and GR.Nerglish.MigrateUi then
-      GR.Nerglish.MigrateUi(AngryMurlocsDB)
-    end
+    -- On a new installation everything is new, so there is no hint about it.
+    if TableIsEmpty(AngryMurlocsDB) and GR.WhatsNew then AngryMurlocsDB.newsSeen = GR.WhatsNew[1].version end
     CopyDefaults(defaults, AngryMurlocsDB)
     GR.db = AngryMurlocsDB
-    if GR.Nerglish and GR.Nerglish.MigrateUi then
-      GR.Nerglish.MigrateUi(GR.db)
-    end
     -- Leftover debug data from 0.11.x and older
     GR.db._agentDebug = nil
     GR.db.migrations = GR.db.migrations or {}
@@ -414,6 +390,18 @@ end)
 
 GR._bootFrame = frame
 
+-- /am sync: ask the guild for everything again.
+function GR.SyncNow()
+  local wanted, prof = GR:GetModule("Wanted"), GR:GetModule("Professions")
+  if not U.GuildScopeKey() then return U.Print(U.L("NOT_IN_GUILD")) end
+  if wanted:IsSyncBusy() then return U.Print(U.L("V2_SYNC_BUSY")) end
+  prof:ClearEmptyRemoteStubs()
+  prof:RequestAll()
+  prof:Broadcast(false)
+  wanted:RequestSync("full")
+  U.Print(U.L("V2_SYNC_STARTED"))
+end
+
 SLASH_ANGRYMURLOCS1 = "/am"
 SLASH_ANGRYMURLOCS2 = "/angrymurlocs"
 SLASH_ANGRYMURLOCS3 = "/gr"
@@ -427,12 +415,7 @@ SlashCmdList["ANGRYMURLOCS"] = function(msg)
   end
 
   if lower == "" then
-    local ui = GR:GetModule("UI")
-    if ui and ui.Toggle then
-      ui:Toggle()
-    else
-      U.Print(U.L("HELP"))
-    end
+    GR:GetModule("Window"):Toggle()
     return
   end
 
@@ -442,26 +425,32 @@ SlashCmdList["ANGRYMURLOCS"] = function(msg)
   end
 
   if lower == "config" or lower == "options" or lower == "settings" then
-    local options = GR:GetModule("Options")
-    if options and options.Open then
-      options:Open()
-    end
+    GR:GetModule("Window"):Show("options")
+    return
+  end
+
+  if lower == "song" then
+    GR.Song.Toggle()
+    return
+  end
+
+  if lower == "intro" then
+    GR:GetModule("Intro"):Play()
+    return
+  end
+
+  if lower == "bank" then
+    GR:GetModule("Window"):Show("bank")
     return
   end
 
   if lower == "wanted" then
-    local wanted = GR:GetModule("Wanted")
-    if wanted and wanted.Toggle then
-      wanted:Toggle()
-    end
+    GR:GetModule("Window"):Show("wanted")
     return
   end
 
   if lower == "sync" then
-    local ui = GR:GetModule("UI")
-    if ui and ui.RunGuildDataSync then
-      ui:RunGuildDataSync()
-    end
+    GR.SyncNow()
     return
   end
 
@@ -508,10 +497,7 @@ SlashCmdList["ANGRYMURLOCS"] = function(msg)
   end
 
   if lower == "prof" then
-    local ui = GR:GetModule("UI")
-    if ui and ui.ShowProf then
-      ui:ShowProf()
-    end
+    GR:GetModule("Window"):Show("workshop", { view = "recipes" })
     return
   end
 
@@ -525,19 +511,6 @@ SlashCmdList["ANGRYMURLOCS"] = function(msg)
     db.privacy.shareProfessions = false
     U.Print(U.L("SHARE_PROF_OFF"))
     GR:SendMessage("SHARE_PROF_CHANGED")
-    return
-  end
-
-  local wsArg = lower:match("^ws%s+(.+)$") or lower:match("^workshop%s+(.+)$")
-  if wsArg then
-    local ui = GR:GetModule("UI")
-    if wsArg == "demo" or wsArg == "demo raid" then
-      if ui and ui.WorkshopOpenDemo then ui.WorkshopOpenDemo("raid") end
-    elseif wsArg == "demo item" then
-      if ui and ui.WorkshopOpenDemo then ui.WorkshopOpenDemo("item") end
-    else
-      U.Print(U.L("HELP"))
-    end
     return
   end
 

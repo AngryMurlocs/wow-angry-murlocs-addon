@@ -1,4 +1,4 @@
--- Session-only player status lines (Options → Log → Status). Never networked.
+-- Session-only player status lines (/am diag). Never networked.
 local GR = AngryMurlocs
 local U = GR.Util
 

@@ -2,7 +2,7 @@
 
 Anleitung für KI-Coding-Agents und IDE-Assistenten (Claude Code, Codex, Cursor, Copilot u. a.) in diesem Repository.
 
-AngryMurlocs ist ein WoW-Addon (Client **Forever**, `## Interface: 16001`) für die Gilde Angry Murlocs: Kartenpins, Berufe/Rezepte, Wanted-Liste (Kopfgeld), Tod-/Level-Up-Toasts. Die Projektdoku ist auf Deutsch. **Commits, MR-Titel und `CHANGELOG.md` sind auf Englisch.** Spieltexte gibt es auf Englisch und Deutsch. Ablauf für Menschen inklusive Einrichtung: `CONTRIBUTING.md`.
+AngryMurlocs ist ein WoW-Addon (Client **Forever**, `## Interface: 16001`) für die Gilde Angry Murlocs: Kartenpins, Gildenliste mit Rolle und Main, Werkstatt (Aufträge und Rezepte), Wanted-Liste, Gildenbank-Verlauf, Meldungen. Die Projektdoku ist auf Deutsch. **Commits, MR-Titel und `CHANGELOG.md` sind auf Englisch.** Spieltexte gibt es auf Englisch und Deutsch. Ablauf für Menschen inklusive Einrichtung: `CONTRIBUTING.md`.
 
 ## Tests
 
@@ -28,6 +28,8 @@ Es gibt keinen Build-Schritt. Gepackt wird über den BigWigs-Packager (`.pkgmeta
 
 **Rein vs. WoW-abhängig.** `Core/Protocol.lua`, `Core/WantedLogic.lua` und `Core/Queue.lua` verwenden keine WoW-APIs und sind dadurch per CLI testbar. Wenn Logik testbar sein soll, gehört sie in solche Dateien, nicht in `Modules/`.
 
+**Oberfläche** (`UI/`): `Style` (Farben, Schriften), `Widgets` (Bausteine; Texte immer mit `fs:Put()`), `Window` (Banner, Seitenwechsel), eine Datei je Seite, `Data*.lua` als einzige Brücke zu den gespeicherten Daten. Gerechnet wird in Pixeln des Entwurfs (`docs/design-v2/`), das Fenster ist skaliert. Bilder ohne Spiel: `luajit Tests/UIWindow_test.lua <Ordner>`, dann `python tools/v2_render.py <Ordner>`. Entnahmen aus der Gildenbank werden nie gesendet und nur Offizieren gezeigt.
+
 **Modulsystem** (`AngryMurlocs.lua`): `GR:NewModule(name)` / `GR:GetModule(name)`. Bei `PLAYER_LOGIN` ruft `GR:EnableModules()` das `OnEnable` jedes Moduls in Registrierungsreihenfolge auf, jeweils in `pcall`. Module sprechen über einen internen Nachrichtenbus miteinander (`Core/Events.lua`: `GR:RegisterMessage`, `GR:SendMessage`, `GR:BindMessage(mod, …)`, damit `OnDisable` aufräumen kann), z. B. `PRIVACY_CHANGED`, `SHARE_POS_CHANGED`, `GUILD_UPDATE`.
 
 **Netzwerk** (`Core/Comm.lua` + `Core/Queue.lua`): Addon-Nachrichten laufen über den Gildenkanal. Der Wire-Prefix bleibt aus Kompatibilitätsgründen **`GildenRadar`** (`GR.PREFIX`). Ausgehende Nachrichten gehen in eine Prioritäts-Queue (`kill > ctrl > data > pos`, mit Obergrenzen pro Priorität), die alle 0,5 s gedrosselt geleert wird. Empfangsseitig gibt es ein Rate-Limit, Fragmentierung (max. 250 Bytes) und `Comm:Allowed(category)`: Privacy-Schalter blockieren Kategorien beim Senden und entfernen sie aus der Queue.
@@ -42,6 +44,8 @@ Es gibt keinen Build-Schritt. Gepackt wird über den BigWigs-Packager (`.pkgmeta
 - Den Killer bestimmt `Modules/Death.lua` über den Death Recap, weil CLEU auf Forever gesperrt ist. Fehlt ein Beleg, heißt das Ergebnis „unbekannt“, statt zu raten.
 
 **SavedVariables** (`AngryMurlocsDB`): Defaults und Migrationen stehen in `AngryMurlocs.lua` (`SCHEMA = 2`). Gildendaten liegen in Scopes pro Gilde (`U.GuildScopeKey()`, `U.GetScopeDB()`). Wanted- und Berufe-Daten dürfen nicht zwischen Gilden durchsickern; `Tests/PrivacyScope_test.lua` prüft das.
+
+**Bank-Log-Format (stabiler Vertrag):** Der geteilte Gildenbank-Verlauf liegt in `Core/BankLog.lua` in einem festen Speicherformat (`BankLog.FORMAT`, Felder im Kopfkommentar dokumentiert). Gespeicherte Verläufe der Mitglieder hängen an genau diesen Feldern. Deshalb: Feldnamen und ihre Bedeutung **nicht umbauen oder umdeuten**; `Tests/BankLog_test.lua` nagelt das Format fest und schlägt bei einer Änderung sofort an. Erweitern ist erlaubt (neue Felder, neue `kind`-Werte hinten anfügen); wer Bestehendes ändern muss, erhöht `BankLog.FORMAT` und ergänzt eine Migration.
 
 **Lokalisierung:** `Localization/enUS.lua` definiert `AngryMurlocsLocale` und am Dateiende eine **Kopie** `AngryMurlocsLocaleEN` (kein Alias — `deDE.lua` mutiert dieselbe Live-Tabelle). `deDE.lua` überschreibt Schlüssel nur bei `GetLocale() == "deDE"`. `U.L("KEY")` sucht aktiv → EN-Kopie → Key. Neue Schlüssel immer in beiden Locale-Dateien anlegen.
 
@@ -77,6 +81,8 @@ Mehrere Leute arbeiten parallel am Projekt. Der Agent erledigt Git selbst und en
    - Nur das Nötigste: Mehrere Commits ergeben oft eine einzige Zeile.
    - Gut: `- Death toast no longer guesses the killer when it is unclear`. Schlecht: `- Death.lua: prefer lethal Recap hits over CLEU fallback`.
    - Doku, CI, Tests und reine Umbauten bekommen keine Zeile.
+
+   **„Was ist neu?“ im Addon:** Ist die Änderung etwas, das Spieler ausprobieren sollen, kommt im selben MR auch ein Eintrag in `UI/WhatsNew.lua` dazu (deutsch und englisch). Vorher `.claude/skills/whats-new/SKILL.md` lesen und befolgen. Das gilt für jeden Agent, auch für die, die Skills nicht von selbst laden.
 4. **Prüfen:** `luajit Tests/run_all.lua` muss grün sein, inklusive der Forever-API-Prüfung (siehe oben). Dateien immer als UTF-8 **ohne BOM** speichern. Unter Windows deshalb keine Dateien mit PowerShell `Set-Content`/`Out-File` schreiben, die setzen ein BOM. Eine `.toc` mit BOM kann WoW nicht richtig lesen.
 5. **MR nach `main`:** Vorher `git fetch origin` und `git merge origin/main` (bei Änderungen erneut testen). Danach `git push -u origin HEAD` und `glab mr create --target-branch main --title "<type>: <English title>" --fill --remove-source-branch --yes`. Die Pipeline prüft Tests und Titelformat und muss grün werden.
 6. **Go 1, Merge:** Jeder MR ist ein **Sammel-MR**: Der Branch nimmt so lange weitere Commits auf, bis der User mergen will. Das dem User immer ausdrücklich sagen. Dann zeigen, **welche Commits mitgehen** (`git log --oneline origin/main..HEAD`) und **welche Changelog-Zeilen neu sind**, und **fragen, ob er noch weitere Änderungen oder Wünsche für diesen MR hat**. Hat er welche, kommen sie als weitere Commits in denselben MR, danach folgt eine neue Vorschau. Erst nach seinem ausdrücklichen Ja zum Merge mergen: `glab mr merge --yes`, **ohne Squash**, damit jeder Commit erhalten bleibt. Danach `git switch main`, `git pull --ff-only` und den lokalen Branch mit `git branch -d` löschen.
@@ -101,7 +107,7 @@ Details: `docs/versioning.md`. Die Version wird nach der Gesamtheit aller Änder
 Der Agent entscheidet, wann eine Version sinnvoll ist, und schlägt sie dem User vor. Bei einem kleinen Fix darf das Release im selben MR wie der Fix passieren; der MR heißt dann `release: X.Y.Z`.
 
 1. Auf einem Branch (z. B. `release/X.Y.Z`, ab aktuellem `main`) die Stufe nach der Tabelle oben bestimmen. Grundlage sind `## Unreleased` und `git log --oneline <letzter Tag>..origin/main`. Den letzten Tag liefert `git describe --tags --abbrev=0 origin/main`.
-2. In `CHANGELOG.md` `## Unreleased` in `## X.Y.Z` umbenennen. Die Version in allen vier Stellen setzen: `## Version:` in `AngryMurlocs.toc`, `GR.VERSION` in `AngryMurlocs.lua`, `**Version:**` in `README.md` und den Changelog-Abschnitt.
+2. In `CHANGELOG.md` `## Unreleased` in `## X.Y.Z` umbenennen. Die Version in allen vier Stellen setzen: `## Version:` in `AngryMurlocs.toc`, `GR.VERSION` in `AngryMurlocs.lua`, `**Version:**` in `README.md` und den Changelog-Abschnitt. Der oberste Block in `UI/WhatsNew.lua` trägt dieselbe Nummer (Skill `.claude/skills/whats-new/SKILL.md`).
 3. `luajit Tests/run_all.lua` und `luajit Tests/Version_test.lua release` müssen grün sein. Dann committen (`release: X.Y.Z`), pushen und den MR `release: X.Y.Z` erstellen. Die Pipeline prüft zusätzlich, ob der Titel zur Version passt und ob der Tag noch frei ist.
 4. **Go 2, Vorschau:** Dem User zeigen:
    - alle Commits seit dem letzten Tag, die mitgehen

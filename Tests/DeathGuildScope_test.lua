@@ -41,7 +41,7 @@ end
 local function Setup()
   serial = serial + 1
   local sim = Sim.New(700 + serial)
-  local files = { "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/WantedPanel.lua", "Modules/Death.lua" }
+  local files = { "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/Death.lua" }
   local function Add(name, guild, club)
     local c = sim:AddClient(name, {
       guild = guild, guildClubId = club, extraFiles = files, env = { CreateFrame = Frame },

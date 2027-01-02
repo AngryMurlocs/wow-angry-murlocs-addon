@@ -33,6 +33,10 @@ Bewertet wird die Gesamtheit aller Änderungen seit dem letzten Tag. Pro Release
 - Zahlen sind nicht auf 9 begrenzt (`0.9.0` → `0.10.0` ist gültig).
 - Reine Doku-, Test-, CI- oder Umbau-Änderungen brauchen keine Version. Sie gehen ohne Tag auf `main` und reisen mit der nächsten Version mit.
 
+## Beta
+
+Eine Beta heißt `X.Y.Z-beta.N` (Tag `vX.Y.Z-beta.N`) und steht an denselben vier Stellen. CurseForge erkennt das Wort `beta` im Tag und gibt das Paket nur an Spieler, die Betas eingeschaltet haben. Solange es eine Beta ist, bleibt `GR.TEST_BUILD = true` in `AngryMurlocs.lua`: Das Fenster zeigt „Testversion“, und niemand in der Gilde bekommt einen Hinweis auf ein Update. Eine Beta darf ohne Merge nach `main` getaggt werden. Für das fertige Release die Zeile löschen und die Nummer ohne `-beta.N` setzen.
+
 ## Was zum öffentlichen Vertrag gehört
 
 Änderungen an diesen Punkten sind Kandidaten für **major**:

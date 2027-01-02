@@ -138,7 +138,6 @@ do
     showPins = true,
     showSightPins = true,
     pinSize = 26,
-    pinClustering = false,
     pinStyle = "heads",
   }
 

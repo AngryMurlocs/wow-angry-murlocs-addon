@@ -10,7 +10,6 @@ local envHint = {
   t = 0,
 }
 local ENV_HINT_TTL = 5
-local toast
 local fallTicker
 local resolveTimer
 local deathSerial = 0
@@ -28,12 +27,6 @@ local postFormDeadConfirmed = false
 local lastSpiritForm = nil
 local NPC_RECAP_LEAD = 15
 local RECAP_CLOCK_SKEW = 2
-local layoutEdit = false
-local displayDone
-local muteNextSound = false
-local previewGen = 0
--- Session death stamps for Nerglish "repeat death" (15 min window).
-local recentDeaths = {}
 -- PollFalling is defined before Plain; assign bodies after cancel/clear helpers.
 local ReadPlayerDeadOrGhost, ResetConfirmedDeathCycle, ObserveDeathCycleState, ConfirmedLiving
 
@@ -83,7 +76,6 @@ local ENV_TO_KIND = {
 
 -- Per-surface dedupe: key = normalize(victim)|eventId. Values are claim times.
 local seenToast = {}
-local seenFeed = {}
 local SEEN_TTL = 3600
 
 local function PruneSeen(bag, now)
@@ -95,130 +87,6 @@ local function PruneSeen(bag, now)
 end
 local eventIdSerial = 0
 local pendingEventId -- reused across resolve retries for one death
-
-local function ToastStyle()
-  local s = GR.db.death and GR.db.death.toastStyle
-  if s == "classic" then return "classic" end
-  return "art"
-end
-
-local function Cfg()
-  GR.db.death = GR.db.death or {}
-  local c = GR.db.death
-  if c.showToasts == nil then c.showToasts = true end
-  if c.scale == nil then c.scale = 1 end
-  if c.duration == nil then c.duration = 10.0 end
-  if c.locked == nil then c.locked = false end
-  c.toastStyle = ToastStyle()
-  return c
-end
-
-local function DefaultPoint(f)
-  f:SetPoint("TOP", UIParent, "TOP", 0, -120)
-end
-
-local function ApplyToastLayout(f)
-  if not f then return end
-  local c = Cfg()
-  U.ApplyPoint(f, c.point, DefaultPoint)
-  if GR.ToastQueue and GR.ToastQueue.ResetDodge then GR.ToastQueue.ResetDodge(f) end
-  f:SetScale(U.Clamp(tonumber(c.scale) or 1, 0.1, 1.6))
-  if f.hint then
-    f.hint:SetShown(layoutEdit or not c.locked)
-  end
-end
-
-local function RaiseToast(f)
-  -- Below game dialogs (DIALOG strata) so "Release spirit" and other
-  -- popups always stay on top and clickable.
-  f:SetFrameStrata("HIGH")
-  f:SetFrameLevel(500)
-  if f.Raise then f:Raise() end
-end
-
-local function CancelDeathToastTimers()
-  if toast then
-    if toast._hide then toast._hide:Cancel() toast._hide = nil end
-    if toast._fadeAfter then toast._fadeAfter:Cancel() toast._fadeAfter = nil end
-  end
-end
-
-local function FinishDisplay()
-  CancelDeathToastTimers()
-  if toast then
-    if UIFrameFadeRemoveFrame then UIFrameFadeRemoveFrame(toast) end
-    toast:SetAlpha(1)
-    toast:Hide()
-  end
-  local d = displayDone
-  displayDone = nil
-  if d then d() end
-end
-
--- Drop orphan preview/edit timers without Resume (sibling takeover).
-function Death:CancelPreview()
-  previewGen = previewGen + 1
-  CancelDeathToastTimers()
-  displayDone = nil
-  if not layoutEdit and toast then
-    if UIFrameFadeRemoveFrame then UIFrameFadeRemoveFrame(toast) end
-    toast:SetAlpha(1)
-    toast:Hide()
-  end
-end
-
-local function CancelSiblingPreview()
-  local lvl = GR:GetModule("LevelUp")
-  if lvl and lvl.CancelPreview then lvl:CancelPreview() end
-end
-
-local function DiscardToast()
-  if not toast then return end
-  CancelDeathToastTimers()
-  if UIFrameFadeRemoveFrame then UIFrameFadeRemoveFrame(toast) end
-  toast:Hide()
-  toast:SetParent(nil)
-  toast = nil
-end
-
-local function EnsureToast()
-  local style = ToastStyle()
-  if toast and toast._amToastStyle ~= style then
-    DiscardToast()
-  end
-  if toast then
-    ApplyToastLayout(toast)
-    RaiseToast(toast)
-    return toast
-  end
-  if style == "classic" then
-    toast = GR.Theme.CreateClassicToast("AngryMurlocsDeathToastClassic", "death")
-  else
-    -- Art and text box: see GR.Theme.CreateArtToast and art/build_toasts.py
-    toast = GR.Theme.CreateArtToast("AngryMurlocsDeathToast", "death", { 0.55, 0.52, 0.38, 0.46 },
-      { textSize = 15, titleSize = 22, maxLines = 4, anchor = "top" })
-  end
-  RaiseToast(toast)
-  toast.hint:SetText(U.L("TOAST_DRAG_HINT"))
-
-  U.MakeMovable(toast, {
-    getPoint = function() return Cfg().point end,
-    setPoint = function(pt) Cfg().point = pt end,
-    isLocked = function()
-      if layoutEdit then return false end
-      return Cfg().locked
-    end,
-    defaultFn = DefaultPoint,
-  })
-
-  ApplyToastLayout(toast)
-  toast:Hide()
-  return toast
-end
-
-function Death:HideToast()
-  if toast then toast:Hide() end
-end
 
 local function EnvKindFromType(envType)
   return ENV_TO_KIND[tostring(envType or ""):upper()] or "ENV_OTHER"
@@ -299,44 +167,32 @@ local function ResolveAttackLine(cause, spellKind, spellId, legacySpell, display
   return ""
 end
 
-local ALLIANCE_COLOR = "|cff0070dd"
-
-local function KillerForDisplay(killer, faction, pet, cause)
-  if type(killer) ~= "string" or killer == "" or killer == "?" then
-    killer = U.L("UNKNOWN_KILLER")
-  elseif cause == "player" and type(pet) == "string" and pet ~= "" then
-    killer = string.format(U.L("DEATH_KILLER_PET"), killer, pet)
-  end
-  if faction == "A" then
-    return ALLIANCE_COLOR .. killer .. " " .. U.L("DEATH_SIDE_ALLIANCE")
-  end
-  return killer
-end
-
-local function FormatDeathLine(victim, cause, killer, spell, zone, faction, pet, displayKind, displayName)
-  zone = (zone and zone ~= "") and zone or "?"
+-- Three lines: who, by whom or what, where. UI/Toast.lua makes the sentence.
+local function FormatDeathLine(victim, cause, killer, attack, zone, pet, displayKind, displayName)
   displayKind = ValidDisplayKind(displayKind)
-  local body
-  if displayKind == "mob" and type(displayName) == "string" and displayName ~= "" and spell and spell ~= "" then
-    killer = KillerForDisplay(displayName, nil, nil, "mob")
-    body = string.format(U.L("DEATH_TOAST_MOB"), victim, killer, spell, zone)
-  elseif displayKind == "source" and type(displayName) == "string" and displayName ~= "" and spell and spell ~= "" then
-    body = string.format(U.L("DEATH_TOAST_SOURCE"), victim, displayName, spell, zone)
-  elseif displayKind == "spell" and spell and spell ~= "" then
-    body = string.format(U.L("DEATH_TOAST_ENV"), victim, spell, zone)
-  else
-    killer = KillerForDisplay(killer, faction, pet, cause)
-    if cause == "unknown" then
-      body = string.format(U.L("DEATH_TOAST_UNKNOWN"), victim, zone)
-    elseif cause == "player" then
-      body = string.format(U.L("DEATH_TOAST_PLAYER"), victim, killer, spell, zone)
-    elseif cause == "mob" then
-      body = string.format(U.L("DEATH_TOAST_MOB"), victim, killer, spell, zone)
-    else
-      body = string.format(U.L("DEATH_TOAST_ENV"), victim, spell, zone)
+  attack = attack or ""
+  local named = type(displayName) == "string" and displayName ~= ""
+  local how
+  if displayKind and displayKind ~= "spell" and named and attack ~= "" then
+    how = string.format(U.L(displayKind == "mob" and "DEATH_BY_WITH" or "DEATH_SOURCE_WITH"), displayName, attack)
+  elseif displayKind == "spell" and attack ~= "" then
+    how = attack
+  elseif cause == "unknown" then
+    how = U.L("DEATH_TOAST_UNKNOWN")
+  elseif cause == "player" or cause == "mob" then
+    killer = type(killer) == "string" and killer ~= "" and killer ~= "?" and U.DisplayCharName(killer) or U.L("UNKNOWN_KILLER")
+    if cause == "player" and type(pet) == "string" and pet ~= "" then
+      killer = string.format(U.L("DEATH_KILLER_PET"), killer, pet)
     end
+    if attack == "" or attack == U.L("DEATH_UNKNOWN_ATTACK") then
+      how = string.format(U.L("DEATH_BY"), killer)
+    else
+      how = string.format(U.L("DEATH_BY_WITH"), killer, attack)
+    end
+  else
+    how = attack
   end
-  return body
+  return table.concat({ victim, how, zone and zone ~= "" and zone or "?" }, "\n")
 end
 
 local function FormatToastBody(item)
@@ -344,7 +200,7 @@ local function FormatToastBody(item)
   local displayKind = ValidDisplayKind(item.displayKind)
   local attack = ResolveAttackLine(item.cause, item.spellKind, item.spellId, item.spell, displayKind)
   return FormatDeathLine(
-    U.DisplayCharName(item.victim), item.cause, item.killer, attack, item.zone, item.faction, item.pet,
+    U.DisplayCharName(item.victim), item.cause, item.killer, attack, item.zone, item.pet,
     displayKind, item.displayName)
 end
 
@@ -372,19 +228,8 @@ function Death.TryClaimToast(victim, eventId)
   return true
 end
 
-function Death.TryClaimFeed(victim, eventId)
-  local key = Death.DedupeKey(victim, eventId)
-  if not key then return true end
-  local now = U.Now and U.Now() or 0
-  PruneSeen(seenFeed, now)
-  if seenFeed[key] then return false end
-  seenFeed[key] = now
-  return true
-end
-
 function Death.ResetSeenForTest()
   wipe(seenToast)
-  wipe(seenFeed)
   eventIdSerial = 0
   pendingEventId = nil
 end
@@ -405,135 +250,29 @@ function Death.FormatToastBody(item)
   return FormatToastBody(item)
 end
 
-local function DisplayDeathToast(item, done)
-  item = item or {}
-  if not layoutEdit and not item._preview and not Cfg().showToasts then
-    if done then done() end
-    return
-  end
-  if not layoutEdit then
-    local lvl = GR:GetModule("LevelUp")
-    if lvl and lvl.HideToast then lvl:HideToast() end
-  end
-  local f = EnsureToast()
-  ApplyToastLayout(f)
-  RaiseToast(f)
-  CancelDeathToastTimers()
-  if UIFrameFadeRemoveFrame then
-    UIFrameFadeRemoveFrame(f)
-  end
-  displayDone = done
-  local body = FormatToastBody(item)
-  if f._amToastStyle == "classic" then
-    body = body:gsub("\n", " · ")
-    f.text:SetText("|cffff3333" .. U.L("DEATH_BADGE") .. "|r  " .. body)
-  else
-    -- Badge on its own larger line above the text (TOT / DEAD)
-    if f.title then f.title:SetText("|cffff3333" .. U.L("DEATH_BADGE") .. "|r") end
-    f.text:SetText(body)
-  end
-  f:SetAlpha(1)
-  f:Show()
-  if not layoutEdit and not item._preview and GR.Nerglish and GR.Nerglish.TryReact then
-    local now = U.Now()
-    local victimKey = U.CharKey(item.victim)
-    local WantedMod = GR:GetModule("Wanted")
-    local wanted = WantedMod and WantedMod.State and WantedMod:State().wanted
-    local player = item.victim and U.ShortName(item.victim) or nil
-    if victimKey and wanted and wanted[victimKey] then
-      GR.Nerglish.TryReact("wanted_kill", now, { player = player })
-    else
-      local repeatDeath = false
-      if victimKey then
-        local list = recentDeaths[victimKey] or {}
-        local cut = now - 900
-        local kept = {}
-        for i = 1, #list do
-          if list[i] >= cut then kept[#kept + 1] = list[i] end
-        end
-        repeatDeath = #kept >= 1
-        kept[#kept + 1] = now
-        recentDeaths[victimKey] = kept
-      end
-      GR.Nerglish.TryReact("death", now, { player = player, repeatDeath = repeatDeath })
-    end
-  end
-  -- Move below an open game dialog it would cover (not while positioning).
-  if GR.ToastQueue and GR.ToastQueue.DodgeSoon then
-    local skip = function() return layoutEdit end
-    GR.ToastQueue.WatchDialogs(f, skip)
-    GR.ToastQueue.DodgeSoon(f, skip)
-  end
-
-  if not muteNextSound and not layoutEdit and not item._preview then
-    if GR.Sounds and GR.Sounds.Play then GR.Sounds.Play("death") end
-  end
-  muteNextSound = false
-
-  if layoutEdit then
-    return
-  end
-
-  local dur = U.Clamp(tonumber(Cfg().duration) or 10.0, 1.5, 15)
-  f._hide = C_Timer.NewTimer(dur, function()
-    local function Finish()
-      FinishDisplay()
-    end
-    if UIFrameFadeOut then
-      UIFrameFadeOut(f, 0.5, 1, 0)
-      f._fadeAfter = C_Timer.NewTimer(0.55, function()
-        f._fadeAfter = nil
-        Finish()
-      end)
-    else
-      Finish()
-    end
-  end)
-end
-
-function Death:RebuildToast()
-  local wasEdit = layoutEdit
-  DiscardToast()
-  if wasEdit then
-    muteNextSound = true
-    DisplayDeathToast({
-      victim = U.PlayerName(),
-      cause = "mob",
-      killer = "Preview",
-      spell = U.L("DEATH_MELEE"),
-      zone = GetZoneText and GetZoneText() or "?",
-      _preview = true,
-    }, nil)
-  end
-end
-
 -- item: victim (raw wire/sender name for dedupe; display uses DisplayCharName),
 -- cause, killer, spellKind, spellId, spell (legacy prose), zone, eventId
 local function ShowDeathToast(item)
   item = item or {}
-  if not Cfg().showToasts then return end
+  if GR.db.death and GR.db.death.showToasts == false then return end
   if item.eventId and item.eventId ~= "" then
     if not Death.TryClaimToast(item.victim, item.eventId) then return end
   end
-  if GR.ToastQueue then
-    GR.ToastQueue.Enqueue({
-      kind = "death",
-      victim = item.victim,
-      cause = item.cause,
-      killer = item.killer,
-      spell = item.spell,
-      spellKind = item.spellKind,
-      spellId = item.spellId,
-      zone = item.zone,
-      eventId = item.eventId,
-      faction = item.faction,
-      pet = item.pet,
-      displayKind = item.displayKind,
-      displayName = item.displayName,
-    })
-    return
-  end
-  DisplayDeathToast(item)
+  GR.ToastQueue.Enqueue({
+    kind = "death",
+    victim = item.victim,
+    cause = item.cause,
+    killer = item.killer,
+    spell = item.spell,
+    spellKind = item.spellKind,
+    spellId = item.spellId,
+    zone = item.zone,
+    eventId = item.eventId,
+    faction = item.faction,
+    pet = item.pet,
+    displayKind = item.displayKind,
+    displayName = item.displayName,
+  })
 end
 
 local function CacheEnvHint(kind)
@@ -1731,122 +1470,17 @@ Death.DeathContext = DeathContext
 Death.AttributionFromRecapEvents = AttributionFromRecapEvents
 Death.ReadRecapAttribution = ReadRecapAttribution
 
-function Death:Preview()
-  CancelSiblingPreview()
-  if layoutEdit then
-    muteNextSound = true
-    DisplayDeathToast({
-      victim = U.PlayerName(),
-      cause = "mob",
-      killer = "Preview",
-      spell = U.L("DEATH_MELEE"),
-      zone = GetZoneText and GetZoneText() or "?",
-      _preview = true,
-    }, nil)
-    if toast and toast.ClampToScreen then toast:ClampToScreen() end
-    return
-  end
-  if GR.ToastQueue then
-    GR.ToastQueue.Pause()
-    GR.ToastQueue.FinishCurrent()
-  else
-    FinishDisplay()
-  end
-  previewGen = previewGen + 1
-  local token = previewGen
-  muteNextSound = true
-  DisplayDeathToast({
-    victim = U.PlayerName(),
-    cause = "mob",
-    killer = "Preview",
-    spell = U.L("DEATH_MELEE"),
-    zone = GetZoneText and GetZoneText() or "?",
-    _preview = true,
-  }, function()
-    if token ~= previewGen then return end
-    if GR.ToastQueue and not layoutEdit then
-      GR.ToastQueue.Resume()
-    end
-  end)
-  if toast and toast.ClampToScreen then
-    toast:ClampToScreen()
-  end
-end
-
-function Death:RefreshLayout()
-  if toast then ApplyToastLayout(toast) end
-end
-
-function Death:BeginLayoutEdit()
-  -- Caller (Options) must Pause + FinishCurrent first.
-  CancelSiblingPreview()
-  previewGen = previewGen + 1
-  layoutEdit = true
-  CancelDeathToastTimers()
-  displayDone = nil
-  muteNextSound = true
-  DisplayDeathToast({
-    victim = U.PlayerName(),
-    cause = "mob",
-    killer = "Preview",
-    spell = U.L("DEATH_MELEE"),
-    zone = GetZoneText and GetZoneText() or "?",
-    _preview = true,
-  }, nil)
-  ApplyToastLayout(toast)
-end
-
-function Death:EndLayoutEdit()
-  if not layoutEdit then return end
-  layoutEdit = false
-  FinishDisplay()
-  if toast then
-    toast:StopMovingOrSizing()
-    ApplyToastLayout(toast)
-  end
-end
-
-function Death:IsLayoutEdit()
-  return layoutEdit
-end
-
-function Death:ResetPosition()
-  Cfg().point = nil
-  if toast then ApplyToastLayout(toast) end
-end
-
-function Death:ResetAppearance()
-  local c = Cfg()
-  c.scale = 1
-  c.duration = 10.0
-  c.toastStyle = "art"
-  -- FinishDisplay frees the shared toast queue; DiscardToast rebuilds the frame.
-  FinishDisplay()
-  DiscardToast()
-end
-
-function Death:ResetLayout()
-  self:ResetPosition()
-  self:ResetAppearance()
-end
-
 function Death:OnEnable()
   if self.enabled then return end
   self.enabled = true
   npcEnabledWall = U.WallTime()
   npcLastDeathWall, npcDeathBoundary, npcDeathHint, npcDeathActive = nil, nil, nil, false
 
-  Cfg()
-  if GR.ToastQueue then
-    GR.ToastQueue.Register("death", DisplayDeathToast)
-    GR.ToastQueue.RegisterFinishHook("death", FinishDisplay)
-  end
-
   GR:BindMessage(self, "DEATH_UPDATE", function(_, victim, data)
     if U.IsSelfName(victim) then return end
     data = data or {}
     local cause = data.cause or (data.isPlayer and "player" or "mob")
-    -- Keep raw victim for TryClaimToast/DedupeKey; DisplayDeathToast formats via DisplayCharName.
+    -- Keep raw victim for TryClaimToast/DedupeKey; Death.FormatToastBody formats via DisplayCharName.
     ShowDeathToast({
       victim = victim,
       cause = cause,
@@ -1876,7 +1510,6 @@ function Death:OnEnable()
   U.SafeRegisterEvent(f, "DUEL_REQUESTED")
   U.SafeRegisterEvent(f, "DUEL_FINISHED")
   U.SafeRegisterEvent(f, "DUEL_TO_THE_DEATH_REQUESTED")
-  U.SafeRegisterEvent(f, "PLAYER_REGEN_ENABLED")
   U.SafeRegisterEvent(f, "UNIT_FLAGS")
   f:SetScript("OnEvent", function(_, event, ...)
     if event == "PLAYER_DEAD" then
@@ -1900,8 +1533,6 @@ function Death:OnEnable()
       Death._inDuel = true
     elseif event == "DUEL_FINISHED" then
       Death._inDuel = false
-    elseif event == "PLAYER_REGEN_ENABLED" then
-      if GR.ToastQueue then GR.ToastQueue.OnCombatEnd() end
     end
   end)
 
@@ -1939,10 +1570,6 @@ function Death:OnDisable()
   CancelPendingDeath()
   ClearDeathEvidence()
   -- Keep deathCycleActive: disable must not clear the claim for this life.
-  if layoutEdit then
-    self:EndLayoutEdit()
-    if GR.ToastQueue and GR.ToastQueue.Resume then GR.ToastQueue.Resume() end
-  end
   GR:UnbindMessages(self)
   GR:ReleaseEventFrame(self._eventFrame)
   self._eventFrame = nil

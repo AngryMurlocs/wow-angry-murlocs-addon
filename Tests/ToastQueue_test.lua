@@ -42,6 +42,47 @@ do
   check("death-only cap", #q == 20 and q[1].id == 3 and q[20].id == 22)
 end
 
+-- Sightings are as urgent as deaths, orders are not
+do
+  local q = {}
+  for _, k in ipairs({ "lvl", "job", "sight", "death" }) do T.Push(q, { kind = k }, 20) end
+  check("urgent first", q[1].kind == "sight" and q[2].kind == "death" and q[3].kind == "lvl" and q[4].kind == "job")
+end
+
+-- After a fight: three messages and one line for the rest
+do
+  local function Late(n)
+    local q = {}
+    for i = 1, n do q[i] = { kind = "lvl", id = i, late = true } end
+    return q
+  end
+  check("three stay three", #T.Shorten(Late(3)) == 3)
+  local s = T.Shorten(Late(7), 2)
+  check("rest is one line", #s == 4 and s[3].id == 3 and s[4].kind == "more" and s[4].n == 6, #s)
+  check("flag is gone", s[1].late == nil and #T.Shorten(s) == 4)
+  local mixed = Late(4)
+  table.insert(mixed, 1, { kind = "death", id = "before the fight" })
+  s = T.Shorten(mixed)
+  check("older messages do not count", #s == 5 and s[5].n == 1, #s)
+end
+
+-- The same through the running queue
+do
+  T._ResetForTest()
+  local shown, combat, clock = {}, true, 1000
+  _G.GetTime = function() return clock end
+  _G.UnitAffectingCombat = function() return combat end
+  for _, k in ipairs({ "lvl", "more" }) do
+    T.Register(k, function(item, done) shown[#shown + 1] = item done() end)
+  end
+  for i = 1, 25 do T.Enqueue({ kind = "lvl", id = i }) end
+  check("quiet in combat", #shown == 0)
+  combat = false
+  T.OnCombatEnd()
+  for _ = 1, 9 do clock = clock + 2 T.OnCombatEnd() end
+  check("three and one line", #shown == 4 and shown[4].kind == "more" and shown[4].n == 22, #shown)
+end
+
 -- CanShow gates
 do
   local st = { items = { { kind = "lvl" } }, showing = false, lastAt = 0 }

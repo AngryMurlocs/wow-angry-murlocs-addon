@@ -21,7 +21,8 @@ Desktop.ini
 *~
 
 # Local tooling (portable Lua etc.)
-tools/
+tools/*
+!tools/v2_*.py
 *.exe
 
 # Cursor / agent scratch

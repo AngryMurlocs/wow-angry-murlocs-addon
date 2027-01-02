@@ -1437,6 +1437,8 @@ function WL.RestorePendingPledge(entry, memberKey, itemId)
   if not memberKey or type(entry.assignees) ~= "table" then return false end
   local a = entry.assignees[memberKey]
   if type(a) ~= "table" then return false end
+  -- EnsureAssigneeByItem clears both on entries without items.
+  local wasPending, before = a.pending, a.priorPledged
   WL.EnsureAssigneeByItem(a, entry)
   itemId = itemId and tonumber(itemId) or nil
   if itemId then
@@ -1479,8 +1481,8 @@ function WL.RestorePendingPledge(entry, memberKey, itemId)
     end
     return true
   end
-  if not a.pending then return false end
-  local prior = math.max(0, math.floor(tonumber(a.priorPledged) or 0))
+  if not wasPending then return false end
+  local prior = math.max(0, math.floor(tonumber(before) or 0))
   if prior > 0 then
     a.pledged = prior
     a.pending = nil
@@ -1651,20 +1653,21 @@ end
 
 --- Create-form helpers (pure; no WoW APIs). Used by WorkshopPanel create UI.
 
+-- The game has date and time as globals and no os library; the tests have os.
+local Date = os and os.date or date
+local Time = os and os.time or time
+
 --- Display due time + tone for labels. Never returns raw unix in text.
 -- tone: "overdue" | "today" | "future"
 function WL.FormatDueAt(dueAt, now)
   dueAt = tonumber(dueAt)
   if not dueAt or dueAt <= 0 then return nil end
   now = tonumber(now) or 0
-  if type(os) ~= "table" or type(os.date) ~= "function" then
-    return nil
-  end
-  local text = os.date("%d.%m.%Y %H:%M", dueAt)
+  local text = Date("%d.%m.%Y %H:%M", dueAt)
   local tone = "future"
   if now > 0 and dueAt < now then
     tone = "overdue"
-  elseif now > 0 and os.date("%Y-%m-%d", dueAt) == os.date("%Y-%m-%d", now) then
+  elseif now > 0 and Date("%Y-%m-%d", dueAt) == Date("%Y-%m-%d", now) then
     tone = "today"
   end
   return text, tone
@@ -1687,26 +1690,19 @@ function WL.ParseLocalDateTime(dateStr, timeStr)
   local hour, min = tonumber(hs), tonumber(ms)
   if hour == nil or min == nil then return nil, "bad_time" end
   if hour < 0 or hour > 23 or min < 0 or min > 59 then return nil, "bad_time" end
-  if type(os) ~= "table" or type(os.time) ~= "function" then
-    return nil, "invalid"
-  end
-  local t = os.time({
+  local t = Time({
     year = year,
     month = month,
     day = day,
     hour = hour,
     min = min,
     sec = 0,
-    isdst = false,
   })
   if type(t) ~= "number" or t ~= t then return nil, "invalid" end
   -- Reject calendar overflow (e.g. 31.02.2024 rolled by os.time).
-  -- Hour/min are not compared: isdst=false can shift wall clock under DST.
-  if type(os.date) == "function" then
-    local back = os.date("*t", t)
-    if not back or back.year ~= year or back.month ~= month or back.day ~= day then
-      return nil, "invalid"
-    end
+  local back = Date("*t", t)
+  if not back or back.year ~= year or back.month ~= month or back.day ~= day then
+    return nil, "invalid"
   end
   return t, nil
 end
@@ -1715,8 +1711,7 @@ end
 function WL.FormatLocalDateTimeParts(dueAt)
   dueAt = tonumber(dueAt)
   if not dueAt or dueAt <= 0 then return nil end
-  if type(os) ~= "table" or type(os.date) ~= "function" then return nil end
-  return os.date("%d.%m.%Y", dueAt), os.date("%H:%M", dueAt)
+  return Date("%d.%m.%Y", dueAt), Date("%H:%M", dueAt)
 end
 
 --- Parse create-form qty text. Does NOT clamp over MAX_PLEDGE (caller validates).

@@ -9,7 +9,7 @@ local function check(label, ok, detail)
     print("FAIL " .. label .. (detail and (" (" .. tostring(detail) .. ")") or ""))
   end
 end
-local files = { "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/WantedPanel.lua" }
+local files = { "Modules/Wanted.lua", "Modules/WantedSync.lua" }
 local function Roster(c, names)
   -- Real API returns total, online. Online outside 2-36 must not become tonumber base.
   c.env.GetNumGuildMembers = function() return #names, 40 end
@@ -50,6 +50,44 @@ do
   check("roster update keeps outsiders", Has(a, "Ganker"))
   check("guild member is known", wa:IsGuildMember("Mikettv") and wa:IsGuildMember("Mikettv-Realm"))
   check("outsider is not a guild member", not wa:IsGuildMember("Ganker"))
+end
+
+-- A player is news once in five minutes, and not right after a kill (the killer is usually still targeted).
+do
+  local sim = Sim.New(902)
+  local a = sim:AddClient("Alice", { extraFiles = files })
+  local b = sim:AddClient("Bob", { extraFiles = files })
+  local news, toasts = {}, {}
+  for _, c in ipairs({ a, b }) do
+    news[c], toasts[c] = {}, 0
+    c.GR:BindMessage(news[c], "SIGHT_APPLIED", function(_, _, _, _, quiet) table.insert(news[c], quiet and "quiet" or "news") end)
+    c.GR.ToastQueue = { IsQuiet = function() return true end, Enqueue = function(e) if e.kind == "sight" then toasts[c] = toasts[c] + 1 end end }
+  end
+  local function Target(c)
+    c.env.UnitExists = function() return true end
+    c.env.UnitIsPlayer = function() return true end
+    c.env.UnitName = function() return "Ganker", "Realm" end
+    c.env.UnitFullName = c.env.UnitName
+    c.GR:GetModule("Wanted"):_OnTargetChangedForTest()
+    sim:Run(3)
+  end
+  sim:Run(100) -- past the send cooldown counted from zero
+  a.GR:GetModule("Wanted"):RecordOwnDeath("Ganker", "Hillsbrad")
+  sim:Run(3)
+  Target(a)
+  local seen = b.GR:GetModule("Wanted"):State().wanted["Ganker-Realm"]
+  check("sighting after a kill is quiet at the victim", news[a][1] == "quiet" and #news[a] == 1, table.concat(news[a], ","))
+  check("and at the guild", news[b][1] == "quiet" and toasts[b] == 0, table.concat(news[b], ",") .. " " .. toasts[b])
+  check("but the poster knows the last place", seen and seen.lastSeenTime > 0)
+  sim:Run(310)
+  Target(a)
+  check("later it is news again", news[a][2] == "news" and news[b][2] == "news" and toasts[b] == 1, table.concat(news[b], ",") .. " " .. toasts[b])
+  sim:Run(90)
+  Target(a)
+  check("targeting again soon is no news", news[a][3] == "quiet" and news[b][3] == "quiet" and toasts[b] == 1, table.concat(news[b], ",") .. " " .. toasts[b])
+  sim:Run(310)
+  Target(a)
+  check("but after five minutes it is", news[a][4] == "news" and news[b][4] == "news" and toasts[b] == 2, table.concat(news[b], ",") .. " " .. toasts[b])
 end
 
 print(string.format("\n%d failures", failures))

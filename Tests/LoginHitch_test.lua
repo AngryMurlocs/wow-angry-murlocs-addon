@@ -198,7 +198,68 @@ do
   local before = sim:Count("WPSR")
   quiet.GR:GetModule("WorkshopSync"):RequestCatchup(true)
   sim:Run(4)
-  check("share off sends no catchup", sim:Count("WPSR") == before, sim:Count("WPSR"))
+  check("share off still asks for orders", sim:Count("WPSR") == before + 1, sim:Count("WPSR"))
+  check("share off answers nothing", quiet.GR:GetModule("WorkshopSync"):ReplyCatchup(40) == 0)
+end
+
+-- Many helpers share the answer to one question: everything arrives, hardly anything twice.
+do
+  local sim = Sim.New(115)
+  local helpers, names = {}, { "Alice", "Bob", "Carol", "Dora", "Emil", "Frida", "Gustav", "Hanna", "Ida", "Jan" }
+  for i, n in ipairs(names) do helpers[i] = sim:AddClient(n, { extraFiles = WS_FILES }) EnableWorkshop(helpers[i]) end
+  local first = helpers[1].GR:GetModule("WorkshopSync")
+  local ids = {}
+  for i = 1, 20 do
+    ids[i] = assert(first:Publish({ kind = "help", title = "job " .. i, targetQty = 8, itemId = 118, deliveryMethod = "mail" })).id
+    sim:Run(3)
+  end
+  sim:Run(60)
+  local function Missing(c)
+    local n = 0
+    for _, id in ipairs(ids) do if not c.GR:GetModule("WorkshopSync"):GetBag().entries[id] then n = n + 1 end end
+    return n
+  end
+  for i = 2, #helpers do check("helper knows all " .. i, Missing(helpers[i]) == 0) end
+  local late = sim:AddClient("Late", { extraFiles = WS_FILES })
+  EnableWorkshop(late):RequestCatchup(true)
+  local before, longest = sim:Count("WPP"), 0
+  for _ = 1, 120 do
+    sim:Run(1)
+    for _, c in ipairs(helpers) do longest = math.max(longest, c.GR.Comm:QueueSize("data")) end
+  end
+  check("late member has every order", Missing(late) == 0, Missing(late))
+  check("few orders sent twice", sim:Count("WPP") - before <= 30, sim:Count("WPP") - before)
+  check("helpers keep a short queue", longest <= 6, longest)
+
+  -- the next one is answered too, also when the first answer is still running
+  local a, b = sim:AddClient("LateA", { extraFiles = WS_FILES }), nil
+  EnableWorkshop(a):RequestCatchup(true)
+  sim:Run(20)
+  b = sim:AddClient("LateB", { extraFiles = WS_FILES })
+  EnableWorkshop(b):RequestCatchup(true)
+  sim:Run(150)
+  check("both late members complete", Missing(a) == 0 and Missing(b) == 0, Missing(a) .. "/" .. Missing(b))
+end
+
+-- Somebody who only watches waits, and does not ask when another question is answered anyway.
+do
+  local sim = Sim.New(116)
+  local one = sim:AddClient("One", { extraFiles = WS_FILES })
+  one.GR:GetModule("WorkshopSync"):OnEnable()
+  one.GR.db.privacy.shareWorkshop = false
+  one.GR:SendMessage("GUILD_UPDATE")
+  sim:Run(10)
+  check("watcher does not ask at once", sim:Count("WPSR") == 0, sim:Count("WPSR"))
+  sim:Run(80)
+  check("watcher asks later", sim:Count("WPSR") == 1, sim:Count("WPSR"))
+  local two = sim:AddClient("Two", { extraFiles = WS_FILES })
+  two.GR:GetModule("WorkshopSync"):OnEnable()
+  two.GR.db.privacy.shareWorkshop = false
+  two.GR:SendMessage("GUILD_UPDATE")
+  sim:Run(5)
+  one.GR:GetModule("WorkshopSync"):RequestCatchup(true)
+  sim:Run(90)
+  check("watcher listens instead", sim:Count("WPSR", function(m) return m.from == "Two" end) == 0)
 end
 
 -- Wanted: empty WSH does not finish the sync; data still arrives. Private death stays hidden.

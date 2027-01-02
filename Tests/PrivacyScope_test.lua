@@ -92,7 +92,7 @@ do
   local sim = Sim.New(4)
   local db = Sim.DefaultDB()
   db.prof = { cache = { ["Smith-Realm"] = { list = { { key = "BS", rank = 300 } }, time = 1 } } }
-  local files = { "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/WantedPanel.lua", "Modules/Professions.lua" }
+  local files = { "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/Professions.lua" }
   local alice = sim:AddClient("Alice", { db = db, extraFiles = files, env = {
     GetNumSkillLines = function() return 0 end,
   } })

@@ -118,10 +118,10 @@ local NAME_BY_KEY_DE = {
   bs = "Schmiedekunst",
   ench = "Verzauberkunst",
   eng = "Ingenieurskunst",
-  herb = "Kraeuterkunde",
+  herb = "Kräuterkunde",
   lw = "Lederverarbeitung",
   mine = "Bergbau",
-  skin = "Kuerschnerei",
+  skin = "Kürschnerei",
   tail = "Schneiderei",
   cook = "Kochkunst",
   aid = "Erste Hilfe",
@@ -300,6 +300,27 @@ local function MergeProf(byKey, key, skill, name)
   end
 end
 
+-- Specializations are spells the character knows; the more special one comes first.
+local SPECS = {
+  bs = { { 17039, "sword" }, { 17040, "hammer" }, { 17041, "axe" }, { 9787, "weapon" }, { 9788, "armor" } },
+  eng = { { 20219, "gnome" }, { 20222, "goblin" } },
+  lw = { { 10656, "dragon" }, { 10658, "elemental" }, { 10660, "tribal" } },
+}
+
+local function ValidSpec(key, spec)
+  for _, s in ipairs(SPECS[key] or {}) do
+    if s[2] == spec then return spec end
+  end
+end
+Professions.ValidSpec = ValidSpec
+
+local function OwnSpec(key)
+  if not (C_SpellBook and C_SpellBook.IsSpellKnownOrInSpellBook) then return nil end
+  for _, s in ipairs(SPECS[key] or {}) do
+    if U.Plain(C_SpellBook.IsSpellKnownOrInSpellBook(s[1])) == true then return s[2] end
+  end
+end
+
 local function CollectLocal()
   local byKey = {}
 
@@ -328,6 +349,7 @@ local function CollectLocal()
 
   local list = {}
   for _, entry in pairs(byKey) do
+    entry.spec = OwnSpec(entry.key)
     list[#list + 1] = entry
   end
   table.sort(list, function(a, b)
@@ -350,6 +372,10 @@ local function Encode(list, classFile)
   for i = 1, #list do
     parts[#parts + 1] = list[i].key .. ":" .. tostring(list[i].skill)
   end
+  -- Own pieces at the end: versions before 2.0 skip what they do not know.
+  for i = 1, #list do
+    if list[i].spec then parts[#parts + 1] = list[i].key .. "=" .. list[i].spec end
+  end
   return table.concat(parts, "+")
 end
 
@@ -369,6 +395,7 @@ local function CanonicalizeProfessionList(list)
           key = canon,
           skill = skill,
           name = DisplayName(canon),
+          spec = ValidSpec(canon, p.spec),
         }
         order[#order + 1] = canon
       elseif skill > (prev.skill or 0) then
@@ -384,7 +411,7 @@ local function CanonicalizeProfessionList(list)
 end
 
 local function Decode(rest)
-  local out = {}
+  local out, specs = {}, {}
   local classFile
   if not rest or rest == "" then return out, classFile end
   rest = tostring(rest):gsub("|", "+")
@@ -396,6 +423,9 @@ local function Decode(rest)
         skill = tonumber(skill),
         name = DisplayName(Professions.CanonicalProfKey(key)),
       }
+    elseif piece:find("=", 1, true) then
+      local prof, spec = piece:match("^(%l+)=(%l+)$")
+      if prof then specs[prof] = spec end
     else
       local cf = string.upper(piece)
       if not classFile and VALID_CLASS[cf] then
@@ -403,6 +433,7 @@ local function Decode(rest)
       end
     end
   end
+  for _, p in ipairs(out) do p.spec = specs[p.key] end
   return CanonicalizeProfessionList(out), classFile
 end
 
@@ -939,7 +970,7 @@ local function SameProfList(a, b)
   for i = 1, #a do
     local x, y = a[i], b[i]
     if type(x) ~= "table" or type(y) ~= "table" then return false end
-    if x.key ~= y.key or tonumber(x.skill) ~= tonumber(y.skill) then return false end
+    if x.key ~= y.key or tonumber(x.skill) ~= tonumber(y.skill) or x.spec ~= y.spec then return false end
   end
   return true
 end
@@ -1175,6 +1206,7 @@ function Professions.ProfessionKeys()
 end
 
 Professions.DisplayName = DisplayName
+Professions.OwnSpec = OwnSpec
 Professions.IconPath = IconPath
 Professions.KeyFromSkillName = KeyFromSkillName
 Professions.Decode = Decode

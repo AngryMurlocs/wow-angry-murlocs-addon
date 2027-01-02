@@ -11,11 +11,8 @@ local LATENCY = 0.05
 
 local FILES = {
   "Localization/enUS.lua",
-  "Localization/nerglish/enUS.lua",
   "Core/Util.lua",
   "Core/GuildRoster.lua",
-  "Core/Nerglish.lua",
-  "Core/Theme.lua",
   "Core/Protocol.lua",
   "Core/Queue.lua",
   "Core/Toasts.lua",
@@ -30,7 +27,8 @@ local FILES = {
   "Core/WorkshopLogic.lua",
   "Core/WorkshopItemSearch.lua",
   "Core/RecipeCategories.lua",
-  "Core/RecipeListView.lua",
+  "Core/People.lua",
+  "Core/Feed.lua",
 }
 
 local function DeepCopy(v)
@@ -225,7 +223,7 @@ function Sim:AddClient(name, opts)
     if unit ~= "player" then
       error('Usage: GetGuildInfo("unit")', 2)
     end
-    return c.guild
+    return c.guild, c.guild and "Rang" or nil
   end
   env.IsInGuild = function() return c.guild ~= nil end
   env.UnitFullName = function(unit)
@@ -270,7 +268,14 @@ function Sim:AddClient(name, opts)
   end
 
   local function Load(path)
-    local chunk = assert(loadfile(path))
+    local chunk
+    if opts.read then -- another version of the addon: read(path) gives its source or nil
+      local source = opts.read(path)
+      if not source then return end
+      chunk = assert(loadstring(source, "@old/" .. path))
+    else
+      chunk = assert(loadfile(path))
+    end
     setfenv(chunk, env)
     chunk()
   end
@@ -298,7 +303,7 @@ function Sim:AddClient(name, opts)
   GR.VERSION = "sim"
 
   for _, f in ipairs(opts.extraFiles or {
-    "Modules/Wanted.lua", "Modules/WantedSync.lua", "Modules/WantedPanel.lua",
+    "Modules/Wanted.lua", "Modules/WantedSync.lua",
   }) do Load(f) end
   for _, n in ipairs(GR._moduleOrder) do
     local mod = GR._modules[n]
@@ -312,6 +317,7 @@ function Sim:AddClient(name, opts)
     env = opts.env,
     extraFiles = opts.extraFiles,
     noReplyPolicy = opts.noReplyPolicy,
+    read = opts.read,
   }
   c.env, c.GR = env, GR
   c.Wanted = GR:GetModule("Wanted")
@@ -339,6 +345,7 @@ function Sim:Reload(c, opts)
     env = opts.env ~= nil and opts.env or prev.env,
     extraFiles = opts.extraFiles ~= nil and opts.extraFiles or prev.extraFiles,
     noReplyPolicy = opts.noReplyPolicy ~= nil and opts.noReplyPolicy or prev.noReplyPolicy,
+    read = opts.read ~= nil and opts.read or prev.read,
   })
 end
 

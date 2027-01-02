@@ -7,12 +7,14 @@ local P = GR.Protocol
 local Wanted = GR:NewModule("Wanted")
 
 local SEND_CD = 60
-local ALERT_CD = 20
+-- A player is news once in this time, and not right after a kill either (the guild
+-- knows then). Sightings in between only move the pin and the poster.
+local NEWS_CD = 300
 -- Map-pin lifetime (separate from WantedLogic SightTier 60/300).
 Wanted.SIGHT_PIN_GONE_SEC = 3 * 3600
 
 local sendCd = {}   -- targetKey -> GetTime
-local alertCd = {}  -- targetKey -> GetTime
+local newsCd = {}   -- targetKey -> GetTime
 -- Ephemeral guild-scoped sight pins (not SavedVariables).
 -- sightPins[key] = { mapId, x, y, zone, by, ts }
 local sightPins = {}
@@ -265,8 +267,17 @@ function Wanted:RecordOwnDeath(killer, zone, scopeKey)
   return r
 end
 
+local function IsNews(key, entry)
+  local now, last = U.Now(), newsCd[key]
+  if last and now - last < NEWS_CD then return false end
+  if Wanted:Now() - (tonumber(entry.lastKillTime) or 0) < NEWS_CD then return false end
+  newsCd[key] = now
+  return true
+end
+
 --- Apply a sighting. Optional mapId/x/y update the ephemeral pin before SIGHT_APPLIED.
 --- Coords without a full valid triple are ignored (zone sighting still applies).
+--- Returns applied, news.
 function Wanted:ApplySighting(target, zone, reporter, ts, mapId, x, y)
   local key = self:NormalizeKiller(target)
   if not key then return false end
@@ -287,9 +298,10 @@ function Wanted:ApplySighting(target, zone, reporter, ts, mapId, x, y)
     Wanted:RemoveSightPin(key)
   end
 
-  GR:SendMessage("SIGHT_APPLIED", key, seenZone, by)
+  local news = IsNews(key, entry)
+  GR:SendMessage("SIGHT_APPLIED", key, seenZone, by, not news)
   self:ScheduleRefresh()
-  return true
+  return true, news
 end
 
 function Wanted:SetClassFile(killer, classFile)
@@ -308,13 +320,9 @@ function Wanted:Summary()
   return { total = #list, hidden = 0, top = list[1] }
 end
 
-local function MaybeAlert(targetKey, zone, reporter)
+local function Alert(targetKey, zone, reporter)
   local ui = GR.db.wantedUI
   if ui and ui.showSightAlerts == false then return end
-  local now = U.Now()
-  local last = alertCd[targetKey] or 0
-  if (now - last) < ALERT_CD then return end
-  alertCd[targetKey] = now
   local alert = string.format(
     U.L("WANTED_SIGHT_ALERT"),
     U.ShortName(targetKey),
@@ -322,11 +330,9 @@ local function MaybeAlert(targetKey, zone, reporter)
     U.ShortName(reporter or "?")
   )
   U.Print(alert)
-  if GR.Nerglish and GR.Nerglish.TryReact then
-    GR.Nerglish.TryReact("sight", now)
-  end
-  if GR.Sounds and GR.Sounds.Play then
-    GR.Sounds.Play("sight")
+  if not GR.ToastQueue.IsQuiet() then GR.Sounds.Play("sight") end -- right away; the notification itself waits for the end of a fight
+  if not U.IsSelfName(reporter) then
+    GR.ToastQueue.Enqueue({ kind = "sight", name = targetKey, zone = zone, by = reporter })
   end
 end
 
@@ -385,7 +391,7 @@ local function OnTargetChanged()
   local mapId, x, y = TryReadSightPos()
 
   -- Local apply (never changes the level); pin then single SIGHT_APPLIED
-  Wanted:ApplySighting(key, zone, me, wall, mapId, x, y)
+  local _, news = Wanted:ApplySighting(key, zone, me, wall, mapId, x, y)
 
   local lastSend = sendCd[key] or 0
   if (nowSession - lastSend) >= SEND_CD and IsInGuild and IsInGuild() then
@@ -397,7 +403,7 @@ local function OnTargetChanged()
     Comm:Send(payload, "ctrl", "sight")
   end
 
-  MaybeAlert(key, zone, me)
+  if news then Alert(key, zone, me) end
 end
 
 -- Guarded entry for PLAYER_TARGET_CHANGED (also used by tests): a client API
@@ -434,9 +440,8 @@ function Wanted:OnEnable()
   GR:BindMessage(self, "SIGHT_UPDATE", function(_, sender, data)
     if not data or not data.target then return end
     -- Never rebroadcast received sightings
-    if Wanted:ApplySighting(data.target, data.zone, sender, data.ts, data.mapId, data.x, data.y) then
-      MaybeAlert(data.target, data.zone, sender)
-    end
+    local _, news = Wanted:ApplySighting(data.target, data.zone, sender, data.ts, data.mapId, data.x, data.y)
+    if news then Alert(data.target, data.zone, sender) end
   end)
 
   GR:BindMessage(self, "GUILD_UPDATE", function()
@@ -449,14 +454,12 @@ function Wanted:OnEnable()
   self:RefreshGuildMembers()
 
   if self._EnableSync then self:_EnableSync() end
-  if self._EnablePanel then self:_EnablePanel() end
 end
 
 function Wanted:OnDisable()
   if not self.enabled then return end
   self.enabled = false
   if self._DisableSync then self:_DisableSync() end
-  if self._DisablePanel then self:_DisablePanel() end
   Wanted:ClearSightPins()
   GR:UnbindMessages(self)
   GR:ReleaseEventFrame(self._targetFrame)

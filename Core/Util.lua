@@ -10,7 +10,7 @@ function U.Print(msg)
   end
 end
 
--- Player-facing status: Options → Log → Status only (no chat, no network).
+-- Player-facing status: kept for /am diag only (no chat, no network).
 function U.Status(msg)
   local log = AngryMurlocs and AngryMurlocs.ActivityLog
   if log and log.Add then
@@ -1139,54 +1139,6 @@ function U.ImportScopes(srcKeys, expectedDestKey)
     if ok then any = true end
   end
   return any, any and nil or "none"
-end
-
--- Pixel column helpers (proportional fonts break %-Ns padding)
-function U.MakeColFS(parent, template, x, w, y, rowH)
-  local fs = parent:CreateFontString(nil, "OVERLAY", template or "GameFontHighlightSmall")
-  fs:SetPoint("TOPLEFT", x or 0, y or 0)
-  fs:SetSize(w or 80, rowH or 20)
-  fs:SetJustifyH("LEFT")
-  fs:SetJustifyV("MIDDLE")
-  if fs.SetWordWrap then fs:SetWordWrap(false) end
-  if fs.SetNonSpaceWrap then fs:SetNonSpaceWrap(false) end
-  return fs
-end
-
-function U.BuildColHeaders(parent, cols, originX, originY, rowH)
-  local headers = {}
-  originX = originX or 0
-  originY = originY or 0
-  for i = 1, #cols do
-    local col = cols[i]
-    local fs = U.MakeColFS(parent, "GameFontNormal", originX + (col.x or 0), col.w or 80, originY, rowH or 20)
-    if col.justify then fs:SetJustifyH(col.justify) end
-    if col.key then fs:SetText(U.L(col.key)) end
-    headers[i] = fs
-  end
-  return headers
-end
-
-function U.BuildColRow(row, cols, rowH)
-  row.cols = row.cols or {}
-  for i = 1, #cols do
-    local col = cols[i]
-    local fs = U.MakeColFS(row, "GameFontHighlightSmall", col.x or 0, col.w or 80, 0, rowH or 20)
-    if col.justify then fs:SetJustifyH(col.justify) end
-    row.cols[i] = fs
-  end
-  return row.cols
-end
-
-function U.SetColTexts(rowCols, values, r, g, b)
-  if not rowCols then return end
-  for i = 1, #rowCols do
-    local fs = rowCols[i]
-    if fs then
-      fs:SetText(values and values[i] or "")
-      if r then fs:SetTextColor(r, g or r, b or r) end
-    end
-  end
 end
 
 -- Forever may block some RegisterEvent calls (ADDON_ACTION_FORBIDDEN).

@@ -94,6 +94,8 @@ function Diag:Show(n)
     parts[#parts + 1] = "queue=" .. GR.Comm:QueueSize()
   end
   U.Print(#parts > 0 and table.concat(parts, " ") or "-")
+  local log = GR.ActivityLog and GR.ActivityLog:Entries(10) or {}
+  for i = #log, 1, -1 do U.Print(tostring(log[i].msg)) end
   local entries = self:Entries(n or 20)
   for i = #entries, 1, -1 do
     local e = entries[i]

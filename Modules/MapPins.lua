@@ -14,7 +14,8 @@ local RING_INNER_FRAC = 0.68 -- class fill vs gold outer (thicker rim)
 local GOLD_R, GOLD_G, GOLD_B = 1, 0.92, 0.12 -- brighter gold for contrast
 local DEFAULT_SIZE = 26
 local MIN_SIZE = 8
-local MAX_SIZE = 40
+local MAX_SIZE = 64
+MapPins.MIN_SIZE, MapPins.MAX_SIZE = MIN_SIZE, MAX_SIZE
 -- Guild pins stay fully visible. Wanted sight pins keep their own fade.
 MapPins.STALE_SEC = 60
 MapPins.FADE_START_SEC = 45
@@ -25,6 +26,7 @@ MapPins.SIGHT_PIN_GONE_SEC = 3 * 3600
 MapPins.SIGHT_PIN_FADE_MIN = 0.3
 MapPins.SIGHT_PIN_SIZE = 24 -- fixed screen px; independent of guild pinSize slider
 local SIGHT_TEX = "Interface\\AddOns\\AngryMurlocs\\Media\\WantedSight"
+MapPins.SIGHT_TEXTURE = SIGHT_TEX
 -- First Blizzard icon band above map chrome (fog, quest shading). Pins stay under it.
 local SYMBOL_BAND = "PIN_FRAME_LEVEL_DIG_SITE"
 local CLUSTER_GAP_PX = 2 -- screen pixels between pin edges
@@ -581,7 +583,7 @@ local function ClampPinSize(size)
   return size
 end
 
-local function SyncPinLayers(pin, size)
+local function SyncPinLayers(pin, size, style)
   size = size or pin:GetWidth() or DEFAULT_SIZE
   if pin.kind == "sight" then
     if pin.tex then
@@ -590,7 +592,7 @@ local function SyncPinLayers(pin, size)
     end
     return
   end
-  if PinStyle() == "rings" then
+  if (style or PinStyle()) == "rings" then
     -- Outer gold = party size; class fill inset for thicker rim
     if pin.glow then
       pin.glow:ClearAllPoints()
@@ -614,6 +616,16 @@ end
 local function ScreenPinSize()
   -- Slider applies to guild styles (heads / body / rings)
   return ClampPinSize(GR.db and GR.db.map and GR.db.map.pinSize)
+end
+
+MapPins.SizeNow = ScreenPinSize
+
+-- Settings: draws a pin { tex, glow } the way the map does.
+function MapPins.Preview(pin, style, classFile, size)
+  pin:SetSize(size, size)
+  SyncPinLayers(pin, size, style)
+  BindPinArt(pin, classFile, style)
+  ApplyPinFade(pin, false, 0)
 end
 
 local function SightScreenPinSize()
@@ -747,17 +759,7 @@ function MapPins:Refresh()
   end
   local levels, bandTop = MapPins.LayerLevels(#visible, canvasLevel, SymbolBandStart())
 
-  local clustering = not GR.db.map or GR.db.map.pinClustering ~= false
-  local laid
-  if clustering then
-    laid = MapPins.ClusterOffsets(visible, size, CLUSTER_GAP_PX / scale)
-  else
-    laid = {}
-    for i = 1, #visible do
-      local item = visible[i]
-      laid[item.name] = { ox = 0, oy = 0, cx = item.x, cy = item.y }
-    end
-  end
+  local laid = MapPins.ClusterOffsets(visible, size, CLUSTER_GAP_PX / scale)
 
   for i = 1, #visible do
     local item = visible[i]

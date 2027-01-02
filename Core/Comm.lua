@@ -470,7 +470,7 @@ end
 
 -- Broadcast own addon SemVer once per session (guild only). No reply storm.
 function Comm:AnnounceVersion()
-  if versionAnnounceSent then return false end
+  if versionAnnounceSent or GR.TEST_BUILD then return false end
   local ver = tostring(GR.VERSION or "")
   if not U.ParseAddonVersion(ver) then return false end
   -- Wire: digits and dots only; strip accidental junk after parse rebuild.
@@ -571,9 +571,9 @@ local function DispatchParsed(tag, rest, sender)
     DispatchV2(tag, rest, sender)
     return
   end
-  -- Guild Workshop wire (WPP/WPA/WPC/WPX/WPM/WPD/…): category gated in module.
+  -- Guild Workshop wire (WPP/WPA/WPC/WPX/WPM/WPD/…): received even with
+  -- workshop sharing off, so everyone can watch. Sending stays gated.
   if type(tag) == "string" and #tag >= 3 and tag:sub(1, 2) == "WP" then
-    if not Comm:Allowed("workshop") then return end
     Count("recv_" .. tag)
     GR:SendMessage("WORKSHOP_WIRE", tag, sender, rest or "")
     return
@@ -609,6 +609,7 @@ local function DispatchParsed(tag, rest, sender)
     })
   elseif tag == "POSOFF" then
     -- Last-ping hide: only the wire sender may drop their own pin. No coords.
+    GR:SendMessage("PEER_IS_V2", sender)
     GR:SendMessage("POS_OFF", sender)
   elseif tag == "PROF" then
     -- Keep payload separators (+ or legacy |); do not SanitizeText the whole rest
@@ -803,6 +804,16 @@ local function DispatchParsed(tag, rest, sender)
     -- Peer addon version; no privacy payload. Older clients ignore unknown tags.
     local ver = U.SplitKeepEmpty(rest, "|")[1]
     NotePeerVersion(ver)
+    if (tonumber(tostring(ver):match("^(%d+)%.")) or 0) >= 2 then GR:SendMessage("PEER_IS_V2", sender) end
+  elseif tag == "BKD" or tag == "BKQ" or tag == "BKS" or tag == "BKI" or tag == "BKR" or tag == "BKA" or tag == "BKP" then
+    GR:SendMessage("PEER_IS_V2", sender)
+    GR:SendMessage("BANK_WIRE", tag, sender, rest)
+  elseif tag == "ME" or tag == "MEQ" then
+    GR:SendMessage("PEER_IS_V2", sender)
+    GR:SendMessage("PEOPLE_WIRE", tag, sender, rest)
+  elseif tag == "MEO" or tag == "MEI" then
+    GR:SendMessage("PEER_IS_V2", sender)
+    GR:SendMessage("PEOPLE_SET_WIRE", tag, sender, rest)
   end
   -- Unknown tags (incl. legacy MAIN/CRAFT) ignored for mixed clients
 end

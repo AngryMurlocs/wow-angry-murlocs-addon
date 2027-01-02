@@ -1,25 +1,47 @@
--- Per-kind notification sounds (lvl / death / sight). Default: off.
+-- Per-kind notification sounds (lvl / death / sight / job / bank).
+-- Default: the murloc call for all of them.
 local GR = AngryMurlocs or {}
 AngryMurlocs = GR
 
 GR.Sounds = GR.Sounds or {}
 local S = GR.Sounds
 
--- Placeholder catalog — finalize paths after Forever client probe-listen.
--- Invalid / unknown ids stay silent.
+-- kit: number of the sound in the game. File names of the game's own sounds stay silent
+-- in the current client, so they must not be used.
 local CATALOG = {
-  { id = "levelup", file = "Sound\\Interface\\LevelUp.ogg" },
-  { id = "raidwarn", file = "Sound\\Interface\\RaidWarning.ogg" },
-  { id = "tell", file = "Sound\\Interface\\iTellMessage.ogg" },
-  { id = "auction", file = "Sound\\Interface\\AuctionWindowOpen.ogg" },
-  { id = "mapping", file = "Sound\\Interface\\MapPing.ogg" },
+  { id = "murloc", kit = 416 },
+  { id = "murlocdeath", kit = 420 },
+  { id = "murlocattack", kit = 417 },
+  { id = "murlocwound", kit = 418 },
+  { id = "peon", kit = 6199 },
+  { id = "hordeflag", kit = 8213 },
+  { id = "hordewin", kit = 8454 },
+  { id = "levelup", kit = 888 },
+  { id = "raidwarn", kit = 8959 },
+  { id = "ready", kit = 8960 },
+  { id = "quest", kit = 878 },
+  { id = "coins", kit = 120 },
+  { id = "tell", kit = 3081 },
+  { id = "auction", kit = 5274 },
+  { id = "mapping", kit = 3175 },
 }
 
-local DEFAULTS = {
-  lvl = { enabled = false, id = "levelup" },
-  death = { enabled = false, id = "raidwarn" },
-  sight = { enabled = false, id = "tell" },
-}
+-- Whose volume in the sound settings of the game counts.
+S.CHANNELS = { "Master", "SFX", "Music", "Ambience", "Dialog" }
+
+function S.Channel()
+  for _, id in ipairs(S.CHANNELS) do
+    if GR.db and GR.db.soundChannel == id then return id end
+  end
+  return "Master"
+end
+
+function S.SetChannel(id)
+  GR.db.soundChannel = id
+end
+
+local KINDS = { "lvl", "death", "sight", "job", "bank" }
+local DEFAULT = "murloc"
 
 local function CatalogById(id)
   for i = 1, #CATALOG do
@@ -33,41 +55,32 @@ end
 
 function S.Ensure()
   GR.db = GR.db or {}
+  GR.db.migrations = GR.db.migrations or {}
+  -- Version 2 starts with the murloc call everywhere, once, whatever was chosen before.
+  if not GR.db.migrations.soundsV2 then
+    GR.db.migrations.soundsV2 = true
+    GR.db.sounds = nil
+  end
   GR.db.sounds = GR.db.sounds or {}
   local root = GR.db.sounds
-  for kind, def in pairs(DEFAULTS) do
+  for _, kind in ipairs(KINDS) do
+    if type(root[kind]) ~= "table" then root[kind] = {} end
     local cur = root[kind]
-    if type(cur) ~= "table" then
-      root[kind] = { enabled = def.enabled, id = def.id }
-    else
-      if cur.enabled == nil then cur.enabled = def.enabled end
-      if cur.id == nil or cur.id == "" then cur.id = def.id end
-    end
+    if cur.enabled == nil then cur.enabled = true end
+    if cur.id == nil or cur.id == "" then cur.id = DEFAULT end
   end
   return root
 end
 
 function S.Get(kind)
-  local root = S.Ensure()
-  return root[kind] or DEFAULTS[kind]
-end
-
-local function PlayFile(path)
-  if not path or path == "" then return false end
-  if PlaySoundFile then
-    local ok = pcall(PlaySoundFile, path, "Master")
-    if ok then return true end
-    ok = pcall(PlaySoundFile, path)
-    return ok and true or false
-  end
-  return false
+  return S.Ensure()[kind]
 end
 
 -- Play catalog id (no enabled check). Invalid id = silent.
 function S.PlayId(id)
   local entry = CatalogById(id)
   if not entry then return false end
-  return PlayFile(entry.file)
+  return pcall(PlaySound, entry.kit, S.Channel())
 end
 
 -- Real alerts: only if enabled == true.
